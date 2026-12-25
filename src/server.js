@@ -228,13 +228,21 @@ app.get('/api/events', async (req, res) => {
   realtime.subscribe(req, res, allowed.length ? allowed : ['public']);
 });
 
-// --- GÉOCODAGE INVERSÉ ---
+// --- GÉOCODAGE & GÉOCODAGE INVERSÉ ---
 app.get('/api/geo/reverse', async (req, res) => {
   const lat = Number(req.query.lat);
   const lng = Number(req.query.lng);
   if (Number.isNaN(lat) || Number.isNaN(lng)) return res.status(400).json({ error: 'Coordonnées invalides' });
   const address = await reverseGeocode(lat, lng);
   res.json({ address: address || `${lat.toFixed(5)}, ${lng.toFixed(5)}`, lat, lng });
+});
+
+app.get('/api/geo/search', async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (q.length < 3) return res.status(400).json({ error: 'Indiquez une adresse complète.' });
+  const geo = await geocodeAddress(q);
+  if (!geo) return res.status(404).json({ error: 'Adresse introuvable sur la carte.' });
+  res.json(geo);
 });
 
 // --- BOOTSTRAP UNIFIÉ V2 ---
