@@ -1225,7 +1225,6 @@ async function createOrder({
       appliedPromoCode = promo.code;
       if (promo.freeDelivery) { promoDiscount = deliveryFee; deliveryFee = 0; }
       else promoDiscount = promo.discount;
-      await tx.run('UPDATE promo_codes SET uses_count = uses_count + 1 WHERE code = ?', [promo.code]);
     }
 
     let appliedRewardId = null;
@@ -1303,6 +1302,9 @@ async function createOrder({
       new Date(targetDue).toISOString(), nowIso
     ]);
 
+    if (isConfirmedForKitchen && appliedPromoCode) {
+      await tx.run('UPDATE promo_codes SET uses_count = uses_count + 1 WHERE code = ?', [appliedPromoCode]);
+    }
     if (isConfirmedForKitchen && loyaltyPointsSpent > 0) {
       await adjustUserLoyaltyPoints(user.id, -loyaltyPointsSpent, `Récompense utilisée sur ${orderNumber}`, newId, tx);
     }
@@ -1326,6 +1328,9 @@ async function markOrderPaidAtomic(orderId, targetStatus) {
   if (res.changes === 0) return null;
   const ord = await getOrderById(orderId);
   const store = await getStore();
+  if (ord && ord.promoCode) {
+    await getDb().run('UPDATE promo_codes SET uses_count = uses_count + 1 WHERE code = ?', [ord.promoCode]);
+  }
   if (ord && ord.loyaltyPointsSpent > 0) {
     await adjustUserLoyaltyPoints(ord.userId, -ord.loyaltyPointsSpent, `Récompense utilisée sur ${ord.orderNumber}`, ord.id);
   }

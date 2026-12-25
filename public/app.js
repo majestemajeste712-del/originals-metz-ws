@@ -2048,16 +2048,30 @@ async function adminAcceptOrder(id) {
 }
 
 async function adminRejectOrder(id) {
-  if (!confirm('Refuser et annuler cette commande ?')) return;
+  if (!confirm('Refuser et annuler cette commande ? (Si elle a été payée en ligne sur SumUp/Stripe, le remboursement automatique sera tenté.)')) return;
   try {
     const r = await api(`/api/admin/orders/${id}/reject`, { method: 'POST' });
     silenceOrderAlarm(id);
     if (r.order) {
       adminOrders = adminOrders.map(o => o.id === id ? r.order : o);
       renderAdminOrders();
-      showToast(`Commande ${r.order.orderNumber} refusée.`);
+      const extra = r.refund?.attempted ? ' — ' + r.refund.message : '';
+      showToast(`Commande ${r.order.orderNumber} refusée${extra}`);
     }
   } catch (err) { showToast(err.message); }
+}
+
+async function adminTestSumUp() {
+  const el = document.getElementById('sumupTestResult');
+  if (el) { el.style.color = 'var(--muted)'; el.textContent = 'Vérification en direct auprès de api.sumup.com...'; }
+  try {
+    const r = await api('/api/admin/payments/test-sumup', { method: 'POST' });
+    if (el) { el.style.color = 'var(--brand-dark)'; el.textContent = '✓ ' + r.message; }
+    showToast(r.message);
+  } catch (err) {
+    if (el) { el.style.color = 'var(--danger)'; el.textContent = '✕ ' + err.message; }
+    showToast(err.message);
+  }
 }
 
 async function adminSetStatus(id, status) {
