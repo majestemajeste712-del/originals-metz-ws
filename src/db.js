@@ -490,6 +490,25 @@ async function updateStore(patch) {
   for (const k of allowed) {
     if (patch[k] !== undefined) next[k] = patch[k];
   }
+  if (patch.lat !== undefined) {
+    const la = Number(patch.lat);
+    if (Number.isFinite(la) && la >= -90 && la <= 90) next.lat = Number(la.toFixed(6));
+  }
+  if (patch.lng !== undefined) {
+    const lo = Number(patch.lng);
+    if (Number.isFinite(lo) && lo >= -180 && lo <= 180) next.lng = Number(lo.toFixed(6));
+  }
+  if (Array.isArray(patch.deliveryZones) && patch.deliveryZones.length) {
+    next.deliveryZones = patch.deliveryZones
+      .slice(0, 5)
+      .map((z, idx) => ({
+        id: clip(z.id || `z${idx + 1}`, 16),
+        name: clip(z.name || `Zone ${idx + 1}`, 80),
+        maxKm: Math.max(0.5, Math.min(80, Number(Number(z.maxKm).toFixed(2)) || (idx + 1) * 3)),
+        fee: Math.max(0, Math.min(50, Number(Number(z.fee).toFixed(2)) || 0))
+      }))
+      .sort((a, b) => a.maxKm - b.maxKm);
+  }
   if (next.bankHolderName !== undefined) next.bankHolderName = clip(next.bankHolderName, 90);
   if (next.bankName !== undefined) next.bankName = clip(next.bankName, 80);
   if (next.bankVisaPayoutNote !== undefined) next.bankVisaPayoutNote = clip(next.bankVisaPayoutNote, 120);

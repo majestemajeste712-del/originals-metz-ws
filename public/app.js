@@ -1806,6 +1806,7 @@ function switchAdminTab(name, btn) {
   document.querySelectorAll('#viewAdmin .tab-btn').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
   if (name === 'analytics') loadAdminAnalytics();
+  if (name === 'settings') setTimeout(initOrRefreshAdminZoneMap, 70);
 }
 
 // --- STATISTIQUES AVANCÉES & EXPORT CSV COMPTABILITÉ ---
@@ -2521,6 +2522,253 @@ async function adminUnbanIp(ip) {
   showToast('IP débloquée.');
 }
 
+// --- CARTE GPS INTERACTIVE DU RESTAURANT & DESSIN DES RAYONS DE LIVRAISON (KM) ---
+let adminZoneMap = null;
+let zoneRestoMarker = null;
+let zoneCircles = {};
+let zoneHandles = {};
+let zoneDrawMode = 'drag'; // 'drag' | 'z1' | 'z2' | 'z3'
+
+function offsetPointByKm(lat, lng, km, bearingDeg) {
+  const R = 6371;
+  const brng = bearingDeg * Math.PI / 180;
+  const lat1 = lat * Math.PI / 180;
+  const lng1 = lng * Math.PI / 180;
+  const d = km / R;
+  const lat2 = Math.asin(Math.sin(lat1) * Math.cos(d) + Math.cos(lat1) * Math.sin(d) * Math.cos(brng));
+  const lng2 = lng1 + Math.atan2(Math.sin(brng) * Math.sin(d) * Math.cos(lat1), Math.cos(d) - Math.sin(lat1) * Math.sin(lat2));
+  return [lat2 * 180 / Math.PI, lng2 * 180 / Math.PI];
+}
+
+function makeRadiusHandleIcon(label, bg) {
+  return L.divIcon({
+    className: 'zone-handle-pin',
+    html: `<div class="zh-pill" style="background:${bg};color:#fff;font-size:11px;font-weight:800;padding:3px 8px;border-radius:999px;border:2px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,0.32);white-space:nowrap;cursor:ew-resize;">↔ <span class="zh-lbl">${label}</span></div>`,
+    iconSize: [78, 24],
+    iconAnchor: [39, 12]
+  });
+}
+
+function getAdminZoneCenter() {
+  const lat = Number(document.getElementById('asLat')?.value);
+  const lng = Number(document.getElementById('asLng')?.value);
+  return {
+    lat: Number.isFinite(lat) && lat !== 0 ? lat : (adminStore?.lat || 49.1315),
+    lng: Number.isFinite(lng) && lng !== 0 ? lng : (adminStore?.lng || 6.1710)
+  };
+}
+
+function updateGpsCoordsLabel(lat, lng) {
+  const el = document.getElementById('asGpsCoordsLabel');
+  if (el) {
+    el.textContent = `GPS restaurant : ${lat.toFixed(5)}, ${lng.toFixed(5)} — Glissez le point noir pour déplacer le resto, ou tirez les poignées colorées (ou cliquez sur la carte en mode Tracer) pour dessiner vos rayons en km.`;
+  }
+}
+
+function setZoneDrawMode(mode) {
+  zoneDrawMode = mode;
+  ['drag', 'z1', 'z2', 'z3'].forEach(m => {
+    const id = m === 'drag' ? 'zmModeDrag' : ('zmMode' + m.toUpperCase());
+    document.getElementById(id)?.classList.toggle('active', mode === m);
+  });
+  const mapEl = document.getElementById('adminZoneMap');
+  if (mapEl) mapEl.style.cursor = mode === 'drag' ? '' : 'crosshair';
+  if (mode !== 'drag') {
+    const names = { z1: 'Zone 1 (Proche)', z2: 'Zone 2 (Agglo)', z3: 'Zone 3 (Rayon Max)' };
+    showToast(`Cliquez sur un point de la carte pour fixer le rayon de ${names[mode]}.`);
+  }
+}
+
+function setZoneInputValues(z1, z2, z3) {
+  const vals = [z1, z2, z3].map(v => Math.max(0.5, Math.min(80, Math.round(Number(v) * 2) / 2)));
+  vals.forEach((v, i) => {
+    const idx = i + 1;
+    const kmEl = document.getElementById(`z${idx}Km`);
+    const rngEl = document.getElementById(`z${idx}Range`);
+    const lblEl = document.getElementById(`z${idx}KmLabel`);
+    if (kmEl) kmEl.value = v;
+    if (rngEl) rngEl.value = Math.min(Number(rngEl.max), v);
+    if (lblEl) lblEl.textContent = v.toFixed(1).replace('.', ',');
+  });
+}
+
+function syncZoneRadiusFromUI(zoneIdx, rawVal, fit = false, draggingKey = null) {
+  const v = Math.max(0.5, Math.min(80, Math.round((Number(rawVal) || 0.5) * 2) / 2));
+  let z1 = Number(document.getElementById('z1Km')?.value) || 3;
+  let z2 = Number(document.getElementById('z2Km')?.value) || 7;
+  let z3 = Number(document.getElementById('z3Km')?.value) || 12;
+  if (zoneIdx === 1) { z1 = v; if (z2 < z1) z2 = z1; if (z3 < z2) z3 = z2; }
+  if (zoneIdx === 2) { z2 = v; if (z1 > z2) z1 = z2; if (z3 < z2) z3 = z2; }
+  if (zoneIdx === 3) { z3 = v; if (z2 > z3) z2 = z3; if (z1 > z2) z1 = z2; }
+  setZoneInputValues(z1, z2, z3);
+  redrawAdminZoneShapes(fit, draggingKey);
+}
+
+function applyZoneFeePreset(preset) {
+  if (preset === 'free') {
+    document.getElementById('asFee').value = 0;
+    document.getElementById('z1Fee').value = 0;
+    document.getElementById('z2Fee').value = 0;
+    document.getElementById('z3Fee').value = 0;
+    showToast('Tarifs réglés à 0,00 € — cliquez sur Enregistrer en bas pour valider.');
+  } else {
+    document.getElementById('asFee').value = 5;
+    document.getElementById('z1Fee').value = 3.5;
+    document.getElementById('z2Fee').value = 5;
+    document.getElementById('z3Fee').value = 7;
+    showToast('Tarifs 3,50 € / 5,00 € / 7,00 € appliqués — cliquez sur Enregistrer en bas.');
+  }
+}
+
+function initOrRefreshAdminZoneMap() {
+  const container = document.getElementById('adminZoneMap');
+  if (!container || container.offsetParent === null) return;
+  const { lat, lng } = getAdminZoneCenter();
+
+  if (!adminZoneMap) {
+    adminZoneMap = L.map('adminZoneMap', { scrollWheelZoom: true }).setView([lat, lng], 12);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '© OpenStreetMap'
+    }).addTo(adminZoneMap);
+
+    // 3 cercles concentriques (du plus grand au plus petit pour un rendu net)
+    zoneCircles.z3 = L.circle([lat, lng], { radius: 12000, color: '#d97706', weight: 2.5, fillColor: '#f59e0b', fillOpacity: 0.10, dashArray: '6,6' }).addTo(adminZoneMap);
+    zoneCircles.z2 = L.circle([lat, lng], { radius: 7000, color: '#2563eb', weight: 2.5, fillColor: '#3b82f6', fillOpacity: 0.12 }).addTo(adminZoneMap);
+    zoneCircles.z1 = L.circle([lat, lng], { radius: 3000, color: '#16a34a', weight: 2.5, fillColor: '#22c55e', fillOpacity: 0.18 }).addTo(adminZoneMap);
+
+    // Marqueur déplaçable du restaurant
+    zoneRestoMarker = L.marker([lat, lng], {
+      icon: makePinIcon('Resto', '#111317'),
+      draggable: true,
+      zIndexOffset: 900
+    }).addTo(adminZoneMap).bindPopup('<b>Point GPS du restaurant</b><br/>Glissez-moi pour ajuster la position exacte.');
+
+    zoneRestoMarker.on('drag', (e) => {
+      const p = e.target.getLatLng();
+      document.getElementById('asLat').value = p.lat.toFixed(6);
+      document.getElementById('asLng').value = p.lng.toFixed(6);
+      updateGpsCoordsLabel(p.lat, p.lng);
+      redrawAdminZoneShapes(false, 'resto');
+    });
+    zoneRestoMarker.on('dragend', async (e) => {
+      const p = e.target.getLatLng();
+      try {
+        const rev = await api(`/api/geo/reverse?lat=${p.lat}&lng=${p.lng}`);
+        if (rev?.address) document.getElementById('asAddress').value = rev.address;
+      } catch {}
+      showToast('Position du restaurant déplacée — cliquez sur Enregistrer en bas pour sauvegarder.');
+    });
+
+    // 3 poignées glissables sur le bord de chaque cercle pour dessiner les rayons en direct
+    const handleSpecs = [
+      { key: 'z1', idx: 1, bearing: 90, color: '#15803d' },
+      { key: 'z2', idx: 2, bearing: 45, color: '#1d4ed8' },
+      { key: 'z3', idx: 3, bearing: 135, color: '#b45309' }
+    ];
+    handleSpecs.forEach(spec => {
+      const h = L.marker([lat, lng], {
+        icon: makeRadiusHandleIcon('3 km', spec.color),
+        draggable: true,
+        zIndexOffset: 700 + spec.idx * 20
+      }).addTo(adminZoneMap);
+      h.on('drag', (e) => {
+        const c = getAdminZoneCenter();
+        const p = e.target.getLatLng();
+        const distKm = Math.max(0.5, haversineKm(c.lat, c.lng, p.lat, p.lng));
+        syncZoneRadiusFromUI(spec.idx, distKm, false, spec.key);
+      });
+      h.on('dragend', () => redrawAdminZoneShapes(false, null));
+      zoneHandles[spec.key] = { marker: h, bearing: spec.bearing, color: spec.color };
+    });
+
+    // Clic sur la carte en mode "Tracer Z1 / Z2 / Rayon Max"
+    adminZoneMap.on('click', (e) => {
+      if (zoneDrawMode === 'drag') return;
+      const c = getAdminZoneCenter();
+      const distKm = Math.max(0.5, haversineKm(c.lat, c.lng, e.latlng.lat, e.latlng.lng));
+      const idx = zoneDrawMode === 'z1' ? 1 : (zoneDrawMode === 'z2' ? 2 : 3);
+      syncZoneRadiusFromUI(idx, distKm, true);
+      showToast(`Rayon Zone ${idx} tracé à ${(Math.round(distKm * 2) / 2).toFixed(1).replace('.', ',')} km.`);
+    });
+  }
+
+  adminZoneMap.invalidateSize();
+  redrawAdminZoneShapes(true);
+}
+
+function redrawAdminZoneShapes(fit = false, draggingKey = null) {
+  if (!adminZoneMap) return;
+  const { lat, lng } = getAdminZoneCenter();
+  const z1 = Math.max(0.5, Number(document.getElementById('z1Km')?.value) || 3);
+  const z2 = Math.max(z1, Number(document.getElementById('z2Km')?.value) || 7);
+  const z3 = Math.max(z2, Number(document.getElementById('z3Km')?.value) || 12);
+
+  if (draggingKey !== 'resto') zoneRestoMarker?.setLatLng([lat, lng]);
+  zoneCircles.z1?.setLatLng([lat, lng]).setRadius(z1 * 1000);
+  zoneCircles.z2?.setLatLng([lat, lng]).setRadius(z2 * 1000);
+  zoneCircles.z3?.setLatLng([lat, lng]).setRadius(z3 * 1000);
+
+  const mapVals = { z1, z2, z3 };
+  Object.entries(zoneHandles).forEach(([k, h]) => {
+    const km = mapVals[k];
+    const lblText = `${km.toFixed(1).replace('.', ',')} km`;
+    if (draggingKey === k) {
+      const span = h.marker.getElement()?.querySelector('.zh-lbl');
+      if (span) span.textContent = lblText;
+    } else {
+      const pt = offsetPointByKm(lat, lng, km, h.bearing);
+      h.marker.setLatLng(pt);
+      const span = h.marker.getElement()?.querySelector('.zh-lbl');
+      if (span) span.textContent = lblText;
+      else h.marker.setIcon(makeRadiusHandleIcon(lblText, h.color));
+    }
+  });
+
+  if (fit && zoneCircles.z3) {
+    try { adminZoneMap.fitBounds(zoneCircles.z3.getBounds(), { padding: [26, 26] }); } catch {}
+  }
+}
+
+function fitAdminZoneMap() {
+  if (!adminZoneMap) initOrRefreshAdminZoneMap();
+  else { adminZoneMap.invalidateSize(); redrawAdminZoneShapes(true); }
+}
+
+async function adminLocateStoreByAddress() {
+  const q = (document.getElementById('asAddress')?.value || '').trim();
+  if (!q) return showToast('Indiquez l’adresse du restaurant.');
+  try {
+    const geo = await api(`/api/geo/search?q=${encodeURIComponent(q)}`);
+    document.getElementById('asLat').value = Number(geo.lat).toFixed(6);
+    document.getElementById('asLng').value = Number(geo.lng).toFixed(6);
+    updateGpsCoordsLabel(Number(geo.lat), Number(geo.lng));
+    initOrRefreshAdminZoneMap();
+    showToast('Point du restaurant centré sur cette adresse — cliquez sur Enregistrer en bas.');
+  } catch (err) { showToast(err.message); }
+}
+
+function adminLocateStoreByGps() {
+  if (!navigator.geolocation) return showToast('GPS non disponible sur cet appareil.');
+  showToast('Localisation GPS du restaurant en cours...');
+  navigator.geolocation.getCurrentPosition(
+    async (pos) => {
+      const lat = pos.coords.latitude, lng = pos.coords.longitude;
+      document.getElementById('asLat').value = lat.toFixed(6);
+      document.getElementById('asLng').value = lng.toFixed(6);
+      updateGpsCoordsLabel(lat, lng);
+      try {
+        const rev = await api(`/api/geo/reverse?lat=${lat}&lng=${lng}`);
+        if (rev?.address) document.getElementById('asAddress').value = rev.address;
+      } catch {}
+      initOrRefreshAdminZoneMap();
+      showToast('Point GPS du restaurant détecté — cliquez sur Enregistrer en bas.');
+    },
+    () => showToast('Autorisez l’accès au GPS dans votre navigateur.'),
+    { enableHighAccuracy: true }
+  );
+}
+
 // --- RÉGLAGES & BANQUE (SUMUP / RIB / VISA / ZONES / VALIDATION MANUELLE) ---
 function togglePayProviderFields() {
   const p = document.getElementById('asPayProvider')?.value;
@@ -2563,11 +2811,19 @@ function fillAdminSettings() {
   const ly = document.getElementById('asLoyalty'); if (ly) ly.checked = adminStore.loyaltyEnabled !== false;
 
   const zs = adminStore.deliveryZones || [{ maxKm: 3, fee: 0 }, { maxKm: 7, fee: 0 }, { maxKm: 12, fee: 0 }];
+  if (document.getElementById('asAddress')) document.getElementById('asAddress').value = adminStore.address || '';
+  const rLat = Number(adminStore.lat) || 49.1315;
+  const rLng = Number(adminStore.lng) || 6.1710;
+  if (document.getElementById('asLat')) document.getElementById('asLat').value = rLat.toFixed(6);
+  if (document.getElementById('asLng')) document.getElementById('asLng').value = rLng.toFixed(6);
+  updateGpsCoordsLabel(rLat, rLng);
   if (document.getElementById('z1Km')) {
-    document.getElementById('z1Km').value = zs[0]?.maxKm ?? 3; document.getElementById('z1Fee').value = zs[0]?.fee ?? 0;
-    document.getElementById('z2Km').value = zs[1]?.maxKm ?? 7; document.getElementById('z2Fee').value = zs[1]?.fee ?? 0;
-    document.getElementById('z3Km').value = zs[2]?.maxKm ?? 12; document.getElementById('z3Fee').value = zs[2]?.fee ?? 0;
+    setZoneInputValues(zs[0]?.maxKm ?? 3, zs[1]?.maxKm ?? 7, zs[2]?.maxKm ?? 12);
+    document.getElementById('z1Fee').value = zs[0]?.fee ?? 0;
+    document.getElementById('z2Fee').value = zs[1]?.fee ?? 0;
+    document.getElementById('z3Fee').value = zs[2]?.fee ?? 0;
   }
+  if (adminZoneMap) redrawAdminZoneShapes(false);
 
   document.getElementById('asSumupMerchant').value = adminStore.sumupMerchantCode || '';
   document.getElementById('asSumupKey').value = '';
@@ -2608,6 +2864,9 @@ async function adminSaveSettings() {
       method: 'PUT',
       body: JSON.stringify({
         restaurantName: document.getElementById('asName').value,
+        address: document.getElementById('asAddress')?.value?.trim() || adminStore.address,
+        lat: Number(document.getElementById('asLat')?.value) || adminStore.lat || 49.1315,
+        lng: Number(document.getElementById('asLng')?.value) || adminStore.lng || 6.1710,
         phone: document.getElementById('asPhone').value,
         deliveryFee: readNumField('asFee', 0),
         prepMinutesBeforeLate: Number(document.getElementById('asLate').value) || 15,
