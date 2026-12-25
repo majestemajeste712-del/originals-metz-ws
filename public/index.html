@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20" />
+  <link rel="stylesheet" href="/styles.css?v=26" />
 </head>
 <body>
   <div id="toast" class="toast"></div>
@@ -269,50 +269,163 @@
     </div>
   </div>
 
-  <!-- ==================== VUE 3 : ESPACE ADMINSHOP V2 ==================== -->
+  <!-- ==================== VUE 3 : ESPACE ADMINSHOP PRO & MINIMALISTE ==================== -->
   <div id="viewAdmin" class="role-shell" style="display:none;">
-    <div id="audioUnlockBanner" style="background:var(--amber-soft);border:1px solid rgba(180,83,9,0.3);color:var(--amber);border-radius:12px;padding:12px 15px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;cursor:pointer;" onclick="enableAdminAlertsAndAudio(true)">
-      <div style="font-size:13px;"><strong>Alertes sonores &amp; notifications en attente</strong> — cliquez ici pour activer la sonnerie Uber-style et les notifs système.</div>
+    <div id="audioUnlockBanner" style="background:var(--amber-soft);border:1px solid rgba(180,83,9,0.28);color:var(--amber);border-radius:14px;padding:12px 16px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;cursor:pointer;" onclick="enableAdminAlertsAndAudio(true)">
+      <div style="font-size:13px;"><strong>Alertes sonores &amp; notifications en attente</strong> — cliquez ici pour activer la sonnerie Uber-style et les alertes bureau.</div>
       <button class="btn btn-amber btn-sm">Activer son &amp; notifs</button>
     </div>
 
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px;">
-      <div class="panel" style="padding:14px;"><div style="font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;">Commandes jour</div><div id="statTodayCount" style="font-size:24px;font-weight:800;margin-top:4px;">0</div></div>
-      <div class="panel" style="padding:14px;"><div style="font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;">CA du jour</div><div id="statTodayRev" style="font-size:24px;font-weight:800;color:var(--brand-dark);margin-top:4px;">0,00 €</div></div>
-      <div class="panel" style="padding:14px;"><div style="font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;">Panier moyen</div><div id="statAvg" style="font-size:24px;font-weight:800;margin-top:4px;">0,00 €</div></div>
-      <div class="panel" style="padding:14px;cursor:pointer;" onclick="switchAdminTab('users', document.getElementById('tabBtnUsers'))"><div style="font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;">Clients inscrits</div><div id="statUsersCount" style="font-size:24px;font-weight:800;color:var(--blue);margin-top:4px;">0</div></div>
-    </div>
-
-    <div class="panel" style="margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
-      <div>
-        <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;">Gestion V2 • ADMINSHOP</div>
-        <div id="admStoreStatus" style="font-size:18px;font-weight:700;margin-top:2px;">Boutique ouverte</div>
-        <div id="admSchedStatus" style="font-size:12px;color:var(--amber);font-weight:600;"></div>
+    <!-- Barre d'état compacte de la boutique & du service -->
+    <div class="admin-header-bar">
+      <div class="admin-status-head">
+        <span id="admLivePulse" class="live-pulse"></span>
+        <div>
+          <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;">Original’s Manager • <span id="admServiceSince">Service en cours</span></div>
+          <div id="admStoreStatus" style="font-size:16.5px;font-weight:700;margin-top:1px;letter-spacing:-0.015em;">Boutique ouverte</div>
+          <div id="admSchedStatus" style="font-size:11.5px;color:var(--amber);font-weight:600;"></div>
+        </div>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <div class="admin-header-actions">
+        <button type="button" class="btn btn-soft btn-sm" onclick="openTicketZ('service')">Ticket Z</button>
+        <button type="button" class="btn btn-soft btn-sm" onclick="adminStartNewService()">Nouveau service</button>
         <button id="admNotifBtn" class="btn btn-soft btn-sm" onclick="openAdminNotifModal()">Notifications <span id="admNotifBadge" class="badge-dot" style="display:none;">0</span></button>
-        <button id="admSoundBtn" class="btn btn-soft btn-sm" onclick="enableAdminAlertsAndAudio(true)">Tester le son</button>
+        <button id="admSoundBtn" class="btn btn-soft btn-sm" onclick="enableAdminAlertsAndAudio(true)">Son</button>
         <button id="admToggleOpenBtn" class="btn btn-danger btn-sm" onclick="adminToggleOpen()">Fermer la boutique</button>
-        <div style="display:flex;gap:6px;align-items:center;background:var(--surface-2);padding:4px 8px;border-radius:10px;">
-          <input id="admSchedOpenInput" type="datetime-local" style="padding:5px 8px;width:auto;font-size:12px;" />
-          <button class="btn btn-soft btn-sm" onclick="adminScheduleOpen()">Planifier</button>
+        <div class="sched-inline">
+          <input id="admSchedOpenInput" type="datetime-local" />
+          <button class="btn btn-ghost btn-sm" style="padding:5px 9px;" onclick="adminScheduleOpen()">Planifier</button>
         </div>
       </div>
     </div>
 
-    <div class="tabs-bar">
-      <button id="tabBtnOrders" class="tab-btn active" onclick="switchAdminTab('orders',this)">Commandes (<span id="admOrdBadge">0</span>)</button>
-      <button id="tabBtnFleet" class="tab-btn" onclick="switchAdminTab('fleet',this)">Flotte &amp; Livreurs (<span id="admFleetBadge">0</span>)</button>
-      <button id="tabBtnAnalytics" class="tab-btn" onclick="switchAdminTab('analytics',this)">Stats &amp; Compta</button>
-      <button id="tabBtnPromos" class="tab-btn" onclick="switchAdminTab('promos',this)">Codes Promo (<span id="admPromoBadge">0</span>)</button>
-      <button id="tabBtnUsers" class="tab-btn" onclick="switchAdminTab('users',this)">Utilisateurs &amp; Permissions (<span id="admUsersBadge">0</span>)</button>
-      <button id="tabBtnMenu" class="tab-btn" onclick="switchAdminTab('menu',this)">Menu &amp; Photos</button>
-      <button id="tabBtnPolls" class="tab-btn" onclick="switchAdminTab('polls',this)">Avis privés (<span id="admRevBadge">0</span>) &amp; Sondages</button>
-      <button id="tabBtnSecurity" class="tab-btn" onclick="switchAdminTab('security',this)">Anti-Cheat (<span id="admSecBadge">0</span>)</button>
-      <button id="tabBtnSettings" class="tab-btn" onclick="switchAdminTab('settings',this)">Réglages, Banque &amp; Zones</button>
+    <!-- Bandeau KPI du service en cours (façon Uber Eats Manager : Avec / Sans livraison) -->
+    <div class="kpi-strip">
+      <div class="kpi-card accent clickable" onclick="switchAdminTab('analytics', document.getElementById('tabBtnAnalytics'))">
+        <div class="kpi-label"><span>CA Ce Service</span><span style="color:var(--brand-dark);">TTC</span></div>
+        <div id="statTodayRev" class="kpi-value" style="color:var(--brand-dark);">0,00 €</div>
+        <div id="statServiceSinceSub" class="kpi-sub">Avec frais de livraison</div>
+      </div>
+      <div class="kpi-card clickable" onclick="switchAdminTab('analytics', document.getElementById('tabBtnAnalytics'))">
+        <div class="kpi-label"><span>Gagné (hors livr.)</span></div>
+        <div id="statServiceNoDeliv" class="kpi-value">0,00 €</div>
+        <div id="statServiceAvgNoDeliv" class="kpi-sub">Net produits • Panier 0,00 €</div>
+      </div>
+      <div class="kpi-card clickable" onclick="switchAdminTab('analytics', document.getElementById('tabBtnAnalytics'))">
+        <div class="kpi-label"><span>Frais livraison</span></div>
+        <div id="statServiceDelivFees" class="kpi-value" style="color:var(--blue);">0,00 €</div>
+        <div id="statServiceDelivSplit" class="kpi-sub">0 livr. • 0 sur place</div>
+      </div>
+      <div class="kpi-card clickable" onclick="switchAdminTab('analytics', document.getElementById('tabBtnAnalytics'))">
+        <div class="kpi-label"><span>Espèces / En ligne</span></div>
+        <div id="statServicePaySplit" class="kpi-value" style="font-size:17px;padding-top:3px;">0 € / 0 €</div>
+        <div id="statServiceUberSaved" class="kpi-sub">+0,00 € économisés vs Uber</div>
+      </div>
+      <div class="kpi-card clickable" onclick="switchAdminTab('users', document.getElementById('tabBtnUsers'))">
+        <div class="kpi-label"><span>Commandes service</span><span>Panier moy.</span></div>
+        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-top:5px;">
+          <span id="statTodayCount" class="kpi-value" style="margin-top:0;">0</span>
+          <span id="statAvg" class="num" style="font-size:14px;font-weight:700;color:var(--muted);">0,00 €</span>
+        </div>
+        <div class="kpi-sub"><strong id="statUsersCount">0</strong> client(s) inscrit(s)</div>
+      </div>
     </div>
 
-    <div id="admTab-orders"><div id="admOrdersGrid" class="orders-grid"></div></div>
+    <!-- Workspace Admin : Sidebar minimaliste à gauche + Contenu épuré à droite -->
+    <div class="admin-workspace">
+      <aside class="admin-sidebar" aria-label="Menu gestion administrateur">
+        <div class="admin-nav-group">
+          <div class="admin-nav-group-label">Exploitation</div>
+          <div class="admin-nav-items">
+            <button id="tabBtnOrders" class="tab-btn active" onclick="switchAdminTab('orders',this)">
+              <span class="tab-btn-left">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+                Commandes
+              </span>
+              <span id="admOrdBadge" class="tab-count">0</span>
+            </button>
+            <button id="tabBtnFleet" class="tab-btn" onclick="switchAdminTab('fleet',this)">
+              <span class="tab-btn-left">
+                <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="10" r="3"/><path d="M12 21.7C17.3 17 20 13 20 10a8 8 0 1 0-16 0c0 3 2.7 7 8 11.7z"/></svg>
+                Flotte &amp; GPS
+              </span>
+              <span id="admFleetBadge" class="tab-count">0</span>
+            </button>
+            <button id="tabBtnAnalytics" class="tab-btn" onclick="switchAdminTab('analytics',this)">
+              <span class="tab-btn-left">
+                <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                Caisse &amp; Compta
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div class="admin-nav-group">
+          <div class="admin-nav-group-label">Boutique</div>
+          <div class="admin-nav-items">
+            <button id="tabBtnMenu" class="tab-btn" onclick="switchAdminTab('menu',this)">
+              <span class="tab-btn-left">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+                Menu &amp; Photos
+              </span>
+            </button>
+            <button id="tabBtnPromos" class="tab-btn" onclick="switchAdminTab('promos',this)">
+              <span class="tab-btn-left">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+                Codes Promo
+              </span>
+              <span id="admPromoBadge" class="tab-count">0</span>
+            </button>
+            <button id="tabBtnPolls" class="tab-btn" onclick="switchAdminTab('polls',this)">
+              <span class="tab-btn-left">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                Avis &amp; Sondages
+              </span>
+              <span id="admRevBadge" class="tab-count">0</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="admin-nav-group">
+          <div class="admin-nav-group-label">Système</div>
+          <div class="admin-nav-items">
+            <button id="tabBtnUsers" class="tab-btn" onclick="switchAdminTab('users',this)">
+              <span class="tab-btn-left">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                Clients &amp; Accès
+              </span>
+              <span id="admUsersBadge" class="tab-count">0</span>
+            </button>
+            <button id="tabBtnSecurity" class="tab-btn" onclick="switchAdminTab('security',this)">
+              <span class="tab-btn-left">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                Anti-Cheat
+              </span>
+              <span id="admSecBadge" class="tab-count">0</span>
+            </button>
+            <button id="tabBtnSettings" class="tab-btn" onclick="switchAdminTab('settings',this)">
+              <span class="tab-btn-left">
+                <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                Réglages &amp; Banque
+              </span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <div class="admin-main">
+        <div id="admTab-orders">
+          <div class="orders-filter-row">
+            <div class="orders-filter-pills" id="admOrdersFilters">
+              <button type="button" class="filter-pill active" data-of="all" onclick="setAdminOrderFilter('all')">Toutes (<span id="ofCntAll">0</span>)</button>
+              <button type="button" class="filter-pill" data-of="pending" onclick="setAdminOrderFilter('pending')">À accepter (<span id="ofCntPending">0</span>)</button>
+              <button type="button" class="filter-pill" data-of="kitchen" onclick="setAdminOrderFilter('kitchen')">En cuisine (<span id="ofCntKitchen">0</span>)</button>
+              <button type="button" class="filter-pill" data-of="delivery" onclick="setAdminOrderFilter('delivery')">En livraison (<span id="ofCntDelivery">0</span>)</button>
+              <button type="button" class="filter-pill" data-of="done" onclick="setAdminOrderFilter('done')">Terminées (<span id="ofCntDone">0</span>)</button>
+            </div>
+          </div>
+          <div id="admOrdersGrid" class="orders-grid"></div>
+        </div>
 
     <!-- NOUVEL ONGLET : FLOTTE LIVREURS GPS EN DIRECT & DISPATCH INTELLIGENT -->
     <div id="admTab-fleet" style="display:none;">
@@ -362,27 +475,127 @@
       </div>
     </div>
 
-    <!-- NOUVEL ONGLET V2 : STATISTIQUES AVANCÉES & EXPORT COMPTABILITÉ -->
+    <!-- CAISSE, SERVICE & CALCULS PRO (UBER EATS MANAGER) -->
     <div id="admTab-analytics" style="display:none;">
       <div class="panel" style="margin-bottom:16px;">
         <h3>
-          <span>Statistiques &amp; Comptabilité</span>
+          <div>
+            <span>Caisse, Service &amp; Revenus</span>
+            <div id="analyticsPeriodSub" style="font-size:12px;color:var(--muted);font-weight:500;margin-top:2px;">Synthèse temps réel avec et sans frais de livraison</div>
+          </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <select id="analyticsDays" style="width:auto;padding:7px 10px;font-size:12.5px;" onchange="loadAdminAnalytics()">
-              <option value="1">Aujourd’hui (24h)</option>
-              <option value="7">7 derniers jours</option>
-              <option value="30" selected>30 derniers jours</option>
-              <option value="0">Tout l’historique</option>
-            </select>
-            <a id="exportCsvBtn" href="#" class="btn btn-ink btn-sm">Exporter CSV (Excel)</a>
+            <div class="period-pills" id="analyticsPeriodPills">
+              <button type="button" class="period-pill active" data-p="service" onclick="setAnalyticsPeriod('service')">Ce service</button>
+              <button type="button" class="period-pill" data-p="1" onclick="setAnalyticsPeriod('1')">24h</button>
+              <button type="button" class="period-pill" data-p="7" onclick="setAnalyticsPeriod('7')">7 jours</button>
+              <button type="button" class="period-pill" data-p="30" onclick="setAnalyticsPeriod('30')">30 jours</button>
+              <button type="button" class="period-pill" data-p="0" onclick="setAnalyticsPeriod('0')">Tout</button>
+            </div>
+            <input type="hidden" id="analyticsDays" value="service" />
           </div>
         </h3>
-        <div id="analyticsKpis" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:16px;"></div>
-        <h4 style="font-size:13.5px;color:var(--muted);margin-bottom:6px;">Évolution du chiffre d’affaires (par jour)</h4>
-        <div id="analyticsChart" class="bar-chart"></div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
+          <button type="button" class="btn btn-ink btn-sm" onclick="openTicketZ()">Imprimer Ticket Z (Caisse)</button>
+          <button type="button" class="btn btn-soft btn-sm" onclick="adminStartNewService()">Démarrer un nouveau service</button>
+          <a id="exportCsvBtn" href="#" class="btn btn-soft btn-sm">Exporter Excel (CSV)</a>
+        </div>
+
+        <!-- Synthèse financière (Avec / Sans frais de livraison / Uber Eats Saved / Perf) -->
+        <div id="analyticsKpis" class="fin-hero-grid"></div>
+        <div id="analyticsPerfStrip" style="display:flex;gap:8px;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--border);font-size:12px;"></div>
       </div>
+
+      <!-- Réconciliation Caisse (Paiements + Espèces à récupérer par livreur) -->
+      <div class="fin-split-grid">
+        <div class="panel">
+          <h3><span>Ventilation des encaissements &amp; canaux</span></h3>
+          <div id="analyticsPaymentsMeters"></div>
+        </div>
+        <div class="panel">
+          <h3><span>Caisse par livreur (espèces à remettre)</span><span id="analyticsDriversTotalCash" class="pill pill-amber" style="font-size:11px;">0,00 € espèces</span></h3>
+          <div id="analyticsDriversTable"></div>
+        </div>
+      </div>
+
+      <!-- Calculateur Pro Marge / TVA / Bénéfice Net + Calculatrice Rendu Monnaie -->
+      <div class="fin-split-grid">
+        <div class="panel">
+          <h3>
+            <span>Calculateur de Marge, TVA &amp; Bénéfice Net</span>
+            <button type="button" class="btn btn-soft btn-sm" onclick="calcSyncFromPeriod(true)">Charger la période</button>
+          </h3>
+          <div class="calc-inputs-grid">
+            <div><label style="margin-top:0;">CA Produits hors livr. (€)</label><input id="calcProdRev" type="number" step="0.5" min="0" value="0" oninput="recalcFinanceSimulator()" /></div>
+            <div><label style="margin-top:0;">Frais livraison encaissés (€)</label><input id="calcDelivFees" type="number" step="0.5" min="0" value="0" oninput="recalcFinanceSimulator()" /></div>
+            <div>
+              <label style="margin-top:0;">TVA moyenne (%)</label>
+              <select id="calcVatRate" onchange="recalcFinanceSimulator()">
+                <option value="10" selected>10 % (Restauration)</option>
+                <option value="5.5">5,5 % (Emporté / Conserve)</option>
+                <option value="0">0 % (Franchise TVA / Micro)</option>
+                <option value="20">20 % (Standard)</option>
+              </select>
+            </div>
+            <div><label style="margin-top:0;">Coût matières Food Cost (%)</label><input id="calcFoodCostPct" type="number" step="1" min="0" max="90" value="30" oninput="recalcFinanceSimulator()" /></div>
+            <div><label style="margin-top:0;">Frais CB / SumUp (%)</label><input id="calcCardFeePct" type="number" step="0.05" min="0" max="10" value="1.75" oninput="recalcFinanceSimulator()" /></div>
+            <div>
+              <label style="margin-top:0;">Reversement livreurs</label>
+              <select id="calcDriverMode" onchange="recalcFinanceSimulator()">
+                <option value="fees" selected>100% des frais livraison</option>
+                <option value="keep">0 € (gardé par le resto)</option>
+                <option value="fixed">Montant fixe saisi (€)</option>
+              </select>
+            </div>
+            <div id="calcDriverFixedWrap" style="display:none;"><label style="margin-top:0;">Coût livreurs (€)</label><input id="calcDriverFixed" type="number" step="1" min="0" value="0" oninput="recalcFinanceSimulator()" /></div>
+            <div><label style="margin-top:0;">Autres charges (€)</label><input id="calcOtherCosts" type="number" step="1" min="0" value="0" oninput="recalcFinanceSimulator()" /></div>
+          </div>
+          <div id="calcResultsGrid" class="calc-results-grid"></div>
+        </div>
+
+        <div class="panel">
+          <h3><span>Calculatrice caisse &amp; rendu monnaie</span></h3>
+          <p style="font-size:12.5px;color:var(--muted);margin-bottom:10px;">Calculez instantanément la monnaie à rendre sur une commande en espèces au comptoir ou en livraison.</p>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div><label style="margin-top:0;">Total commande (€)</label><input id="chgDue" type="number" step="0.1" min="0" placeholder="Ex : 18.40" oninput="recalcCashChange()" /></div>
+            <div><label style="margin-top:0;">Montant donné par le client (€)</label><input id="chgGiven" type="number" step="0.5" min="0" placeholder="Ex : 20.00" oninput="recalcCashChange()" /></div>
+          </div>
+          <div class="cash-bills">
+            <button type="button" class="bill-chip" onclick="recalcCashChange(10)">10 €</button>
+            <button type="button" class="bill-chip" onclick="recalcCashChange(20)">20 €</button>
+            <button type="button" class="bill-chip" onclick="recalcCashChange(30)">30 €</button>
+            <button type="button" class="bill-chip" onclick="recalcCashChange(50)">50 €</button>
+            <button type="button" class="bill-chip" onclick="recalcCashChange(100)">100 €</button>
+            <button type="button" class="bill-chip" style="color:var(--muted);" onclick="document.getElementById('chgDue').value='';document.getElementById('chgGiven').value='';recalcCashChange();">Effacer</button>
+          </div>
+          <div id="chgResultBox" class="calc-box highlight" style="margin-top:12px;">
+            <div class="calc-lbl">Monnaie à rendre</div>
+            <div id="chgReturnVal" class="calc-big-val" style="color:var(--brand-dark);">0,00 €</div>
+            <div id="chgReturnSub" style="font-size:11.5px;color:var(--muted);margin-top:3px;">Saisissez le montant de la commande et le billet remis.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Graphiques CA (Produits vs Livraison) + Heures de pointe + Top Produits -->
+      <div class="fin-split-grid">
+        <div class="panel">
+          <h3>
+            <span>Évolution du CA (Produits vs Livraison)</span>
+            <div style="display:flex;gap:10px;font-size:11px;font-weight:600;">
+              <span style="color:var(--brand-dark);">● Produits</span>
+              <span style="color:var(--blue);">● Frais livr.</span>
+            </div>
+          </h3>
+          <div id="analyticsChart" class="bar-chart"></div>
+        </div>
+        <div class="panel">
+          <h3><span>Heures de pointe (commandes / h)</span></h3>
+          <div id="analyticsHourlyChart" class="bar-chart"></div>
+        </div>
+      </div>
+
       <div class="panel">
-        <h3>Top 10 des produits les plus vendus</h3>
+        <h3><span>Top 10 des produits les plus rentables</span><span style="font-size:12px;color:var(--muted);font-weight:500;">Classés par chiffre d’affaires</span></h3>
         <div id="analyticsTopProducts"></div>
       </div>
     </div>
@@ -673,6 +886,8 @@
         <button class="btn btn-brand" style="margin-top:16px;padding:12px 20px;" onclick="adminSaveSettings()">Enregistrer la configuration</button>
       </div>
     </div>
+      </div><!-- /.admin-main -->
+    </div><!-- /.admin-workspace -->
   </div>
 
   <!-- ==================== VUE 4 : ESPACE LIVREUR (MULTI-COMMANDES + ITINÉRAIRE OPTIMISÉ) ==================== -->
@@ -1103,6 +1318,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=25"></script>
+  <script src="/app.js?v=26"></script>
 </body>
 </html>

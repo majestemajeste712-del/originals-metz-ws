@@ -511,7 +511,7 @@ async function updateStore(patch) {
     'deliveryBaseFee', 'deliveryPricePerKm', 'deliveryFreeRadiusKm', 'deliveryMinFee', 'deliveryMaxFee',
     'deliveryZones', 'clickAndCollectEnabled', 'loyaltyEnabled',
     'prepMinutesBeforeLate', 'autoAcceptOrders', 'allowCashPayment', 'allowBankTransfer', 'paymentProvider',
-    'sumupMerchantCode', 'bankHolderName', 'bankName', 'bankVisaPayoutNote', 'baseUrl', 'orderCounter'
+    'sumupMerchantCode', 'bankHolderName', 'bankName', 'bankVisaPayoutNote', 'baseUrl', 'orderCounter', 'serviceStartedAt'
   ];
   for (const k of allowed) {
     if (patch[k] !== undefined) next[k] = patch[k];
@@ -1554,98 +1554,306 @@ async function getDriverActiveOrders() {
   return Promise.all(rows.map(r => mapOrder(r, false)));
 }
 
+function resolveActiveServiceStart(store) {
+  if (store?.serviceStartedAt) {
+    const t = new Date(store.serviceStartedAt).getTime();
+    if (!Number.isNaN(t) && t <= Date.now()) return new Date(t).toISOString();
+  }
+  // Shift intelligent pour un resto ouvert 17h00 -> 04h30 (heure de Metz / Paris)
+  try {
+    const now = new Date();
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Europe/Paris',
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', hour12: false
+      }).formatToParts(now).map(p => [p.type, p.value])
+    );
+    const parisHour = parseInt(parts.hour, 10) || 0;
+    const baseDate = new Date(`${parts.year}-${parts.month}-${parts.day}T10:00:00.000Z`);
+    if (parisHour < 6) baseDate.setUTCDate(baseDate.getUTCDate() - 1);
+    return baseDate.toISOString();
+  } catch {
+    return new Date(Date.now() - 16 * 60 * 60 * 1000).toISOString();
+  }
+}
+
+async function startNewServiceShift() {
+  const nowIso = new Date().toISOString();
+  await updateStore({ serviceStartedAt: nowIso });
+  return { serviceStartedAt: nowIso };
+}
+
+function classifyPaymentChannel(o) {
+  const pm = String(o.paymentMethod || '').toLowerCase();
+  if (o.paymentStatus === 'CASH_ON_DELIVERY' || pm.includes('esp') || pm === 'cash') return 'cash';
+  if (pm.includes('rib') || pm.includes('virement') || pm.includes('bank')) return 'rib';
+  return 'online';
+}
+
+async function getOrdersInWindow(period = 30, includeCancelled = false) {
+  const db = getDb();
+  const store = await getStore();
+  const p = String(period ?? '30').trim().toLowerCase();
+  const statusFilter = includeCancelled ? '' : " AND status != 'CANCELLED'";
+  let sinceIso = null;
+  let serviceStartedAt = resolveActiveServiceStart(store);
+
+  if (p === 'service') {
+    sinceIso = serviceStartedAt;
+  } else {
+    const d = parseInt(p, 10);
+    if (Number.isFinite(d) && d > 0) {
+      sinceIso = new Date(Date.now() - d * 24 * 60 * 60 * 1000).toISOString();
+    }
+  }
+
+  let rows;
+  if (sinceIso) {
+    rows = await db.all(
+      `SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY')${statusFilter} AND created_at >= ? ORDER BY created_at DESC`,
+      [sinceIso]
+    );
+  } else {
+    rows = await db.all(
+      `SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY')${statusFilter} ORDER BY created_at DESC LIMIT 2000`
+    );
+  }
+  const orders = await Promise.all(rows.map(r => mapOrder(r, false)));
+  return { orders, sinceIso, serviceStartedAt, period: p };
+}
+
 async function getTodayStats() {
-  const todayPrefix = new Date().toISOString().slice(0, 10);
-  const row = await getDb().get(`
-    SELECT COUNT(*) as count, COALESCE(SUM(total), 0) as revenue
-    FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND status != 'CANCELLED' AND created_at LIKE ?
-  `, [todayPrefix + '%']);
-  const count = Number(row?.count || 0);
-  const revenue = Number(row?.revenue || 0);
+  const { orders: allShift, serviceStartedAt } = await getOrdersInWindow('service', true);
+  const valid = allShift.filter(o => o.status !== 'CANCELLED');
+  const cancelledCount = allShift.length - valid.length;
+  const pendingCount = valid.filter(o => o.status === 'AWAITING_ACCEPTANCE').length;
+
+  let withDelivery = 0;
+  let withoutDelivery = 0;
+  let deliveryFees = 0;
+  let subtotalGross = 0;
+  let discounts = 0;
+  let cashRevenue = 0, cashCount = 0;
+  let onlineRevenue = 0, onlineCount = 0;
+  let ribRevenue = 0, ribCount = 0;
+  let deliveryCount = 0, pickupCount = 0;
+  let lateCount = 0;
+
+  for (const o of valid) {
+    const tot = Number(o.total || 0);
+    const fee = Number(o.deliveryFee || 0);
+    const netProd = Math.max(0, tot - fee);
+    withDelivery += tot;
+    withoutDelivery += netProd;
+    deliveryFees += fee;
+    subtotalGross += Number(o.subtotal || 0);
+    discounts += Number(o.promoDiscount || 0) + Number(o.loyaltyDiscount || 0);
+    if (o.fulfillmentType === 'pickup') pickupCount++;
+    else deliveryCount++;
+    if (o.isLate) lateCount++;
+
+    const ch = classifyPaymentChannel(o);
+    if (ch === 'cash') { cashCount++; cashRevenue += tot; }
+    else if (ch === 'rib') { ribCount++; ribRevenue += tot; }
+    else { onlineCount++; onlineRevenue += tot; }
+  }
+
+  const count = valid.length;
+  const totalWithCancelled = allShift.length;
   return {
     todayCount: count,
-    todayRevenue: Number(revenue.toFixed(2)),
-    avgBasket: count > 0 ? Number((revenue / count).toFixed(2)) : 0
+    todayRevenue: Number(withDelivery.toFixed(2)),
+    avgBasket: count > 0 ? Number((withDelivery / count).toFixed(2)) : 0,
+    serviceStartedAt,
+    serviceOrdersCount: count,
+    servicePendingCount: pendingCount,
+    serviceCancelledCount: cancelledCount,
+    serviceAcceptanceRate: totalWithCancelled > 0 ? Math.round((count / totalWithCancelled) * 100) : 100,
+    serviceOnTimeRate: count > 0 ? Math.round(((count - lateCount) / count) * 100) : 100,
+    serviceTotalWithDelivery: Number(withDelivery.toFixed(2)),
+    serviceTotalWithoutDelivery: Number(withoutDelivery.toFixed(2)),
+    serviceDeliveryFees: Number(deliveryFees.toFixed(2)),
+    serviceSubtotalGross: Number(subtotalGross.toFixed(2)),
+    serviceDiscounts: Number(discounts.toFixed(2)),
+    serviceAvgWithDelivery: count > 0 ? Number((withDelivery / count).toFixed(2)) : 0,
+    serviceAvgWithoutDelivery: count > 0 ? Number((withoutDelivery / count).toFixed(2)) : 0,
+    serviceCashRevenue: Number(cashRevenue.toFixed(2)),
+    serviceCashCount: cashCount,
+    serviceOnlineRevenue: Number(onlineRevenue.toFixed(2)),
+    serviceOnlineCount: onlineCount,
+    serviceRibRevenue: Number(ribRevenue.toFixed(2)),
+    serviceRibCount: ribCount,
+    serviceDeliveryCount: deliveryCount,
+    servicePickupCount: pickupCount,
+    serviceUberSaved30: Number((withoutDelivery * 0.30).toFixed(2))
   };
 }
 
-// --- STATISTIQUES AVANCÉES & EXPORT COMPTABILITÉ V2 ---
+// --- STATISTIQUES AVANCÉES, CAISSE UBER EATS MANAGER & EXPORT COMPTABILITÉ V2 ---
 async function getOrdersForExport(days = 30) {
-  const db = getDb();
-  const d = parseInt(days, 10);
-  let rows;
-  if (d > 0) {
-    const since = new Date(Date.now() - d * 24 * 60 * 60 * 1000).toISOString();
-    rows = await db.all(
-      "SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND status != 'CANCELLED' AND created_at >= ? ORDER BY created_at DESC",
-      [since]
-    );
-  } else {
-    rows = await db.all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND status != 'CANCELLED' ORDER BY created_at DESC LIMIT 2000");
-  }
-  return Promise.all(rows.map(r => mapOrder(r, false)));
+  const { orders } = await getOrdersInWindow(days, false);
+  return orders;
 }
 
-async function getAdvancedAnalytics(days = 30) {
-  const orders = await getOrdersForExport(days);
+async function getAdvancedAnalytics(period = 'service') {
+  const { orders: allInWindow, serviceStartedAt, period: p } = await getOrdersInWindow(period, true);
+  const orders = allInWindow.filter(o => o.status !== 'CANCELLED');
+  const cancelledCount = allInWindow.length - orders.length;
+
   let totalRevenue = 0;
+  let netProductRevenue = 0;
+  let grossSubtotal = 0;
   let totalDiscounts = 0;
+  let totalPromoDiscounts = 0;
+  let totalLoyaltyDiscounts = 0;
   let totalDeliveryFees = 0;
   let deliveryCount = 0;
+  let deliveryRevenue = 0;
   let pickupCount = 0;
-  let cashCount = 0;
-  let cashRevenue = 0;
-  let onlineCount = 0;
-  let onlineRevenue = 0;
+  let pickupRevenue = 0;
+  let cashCount = 0, cashRevenue = 0;
+  let onlineCount = 0, onlineRevenue = 0;
+  let ribCount = 0, ribRevenue = 0;
+  let lateCount = 0;
 
   const dailyMap = new Map();
+  const hourlyMap = new Map();
   const prodMap = new Map();
+  const driverMap = new Map();
 
   for (const o of orders) {
-    totalRevenue += o.total;
-    totalDiscounts += (o.promoDiscount || 0) + (o.loyaltyDiscount || 0);
-    totalDeliveryFees += (o.deliveryFee || 0);
-    if (o.fulfillmentType === 'pickup') pickupCount++;
-    else deliveryCount++;
+    const tot = Number(o.total || 0);
+    const fee = Number(o.deliveryFee || 0);
+    const netProd = Math.max(0, tot - fee);
+    totalRevenue += tot;
+    netProductRevenue += netProd;
+    grossSubtotal += Number(o.subtotal || 0);
+    totalPromoDiscounts += Number(o.promoDiscount || 0);
+    totalLoyaltyDiscounts += Number(o.loyaltyDiscount || 0);
+    totalDiscounts += Number(o.promoDiscount || 0) + Number(o.loyaltyDiscount || 0);
+    totalDeliveryFees += fee;
+    if (o.isLate) lateCount++;
 
-    if (o.paymentStatus === 'CASH_ON_DELIVERY' || String(o.paymentMethod).toLowerCase().includes('esp')) {
-      cashCount++; cashRevenue += o.total;
+    if (o.fulfillmentType === 'pickup') {
+      pickupCount++;
+      pickupRevenue += tot;
     } else {
-      onlineCount++; onlineRevenue += o.total;
+      deliveryCount++;
+      deliveryRevenue += tot;
+    }
+
+    const ch = classifyPaymentChannel(o);
+    if (ch === 'cash') { cashCount++; cashRevenue += tot; }
+    else if (ch === 'rib') { ribCount++; ribRevenue += tot; }
+    else { onlineCount++; onlineRevenue += tot; }
+
+    // Réconciliation caisse par livreur (très utile en fin de service)
+    if (o.fulfillmentType !== 'pickup' && (o.driverId || o.driver?.name)) {
+      const dKey = o.driverId || o.driver?.name;
+      const dName = o.driver?.name || 'Livreur';
+      const prevD = driverMap.get(dKey) || {
+        driverId: o.driverId || null,
+        driverName: dName,
+        deliveriesCount: 0,
+        deliveredCount: 0,
+        totalCollected: 0,
+        cashToHandIn: 0,
+        onlineCollected: 0,
+        deliveryFeesGenerated: 0
+      };
+      prevD.deliveriesCount += 1;
+      if (o.status === 'DELIVERED') prevD.deliveredCount += 1;
+      prevD.totalCollected = Number((prevD.totalCollected + tot).toFixed(2));
+      if (ch === 'cash') prevD.cashToHandIn = Number((prevD.cashToHandIn + tot).toFixed(2));
+      else prevD.onlineCollected = Number((prevD.onlineCollected + tot).toFixed(2));
+      prevD.deliveryFeesGenerated = Number((prevD.deliveryFeesGenerated + fee).toFixed(2));
+      driverMap.set(dKey, prevD);
     }
 
     const dayKey = String(o.createdAt || '').slice(0, 10);
     if (dayKey) {
-      const prev = dailyMap.get(dayKey) || { date: dayKey, orders: 0, revenue: 0 };
+      const prev = dailyMap.get(dayKey) || { date: dayKey, orders: 0, revenue: 0, netProducts: 0, deliveryFees: 0 };
       prev.orders += 1;
-      prev.revenue = Number((prev.revenue + o.total).toFixed(2));
+      prev.revenue = Number((prev.revenue + tot).toFixed(2));
+      prev.netProducts = Number((prev.netProducts + netProd).toFixed(2));
+      prev.deliveryFees = Number((prev.deliveryFees + fee).toFixed(2));
       dailyMap.set(dayKey, prev);
     }
 
+    if (o.createdAt) {
+      try {
+        const hh = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', hour12: false }).format(new Date(o.createdAt)).replace(/\D/g, '').padStart(2, '0');
+        const hPrev = hourlyMap.get(hh) || { hour: `${hh}h`, hourNum: parseInt(hh, 10), orders: 0, revenue: 0 };
+        hPrev.orders += 1;
+        hPrev.revenue = Number((hPrev.revenue + tot).toFixed(2));
+        hourlyMap.set(hh, hPrev);
+      } catch {}
+    }
+
     for (const it of (o.items || [])) {
-      const p = prodMap.get(it.name) || { name: it.name, qty: 0, revenue: 0 };
-      p.qty += Number(it.qty || 1);
-      p.revenue = Number((p.revenue + Number(it.price || 0) * Number(it.qty || 1)).toFixed(2));
-      prodMap.set(it.name, p);
+      const lineRev = Number(it.price || 0) * Number(it.qty || 1);
+      const pv = prodMap.get(it.name) || { name: it.name, qty: 0, revenue: 0 };
+      pv.qty += Number(it.qty || 1);
+      pv.revenue = Number((pv.revenue + lineRev).toFixed(2));
+      prodMap.set(it.name, pv);
     }
   }
 
   const daily = [...dailyMap.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(-14);
-  const topProducts = [...prodMap.values()].sort((a, b) => b.qty - a.qty).slice(0, 10);
+  const hourly = [...hourlyMap.values()].sort((a, b) => a.hourNum - b.hourNum);
+  const topProducts = [...prodMap.values()]
+    .sort((a, b) => b.revenue - a.revenue || b.qty - a.qty)
+    .slice(0, 10)
+    .map(pr => ({
+      ...pr,
+      sharePct: grossSubtotal > 0 ? Math.round((pr.revenue / grossSubtotal) * 100) : 0
+    }));
+  const driverBreakdown = [...driverMap.values()].sort((a, b) => b.deliveriesCount - a.deliveriesCount);
+
+  const periodLabels = {
+    service: 'Service en cours',
+    '1': 'Dernières 24h',
+    '7': '7 derniers jours',
+    '30': '30 derniers jours',
+    '0': 'Tout l’historique'
+  };
+  const totalCount = orders.length;
+  const totalAll = allInWindow.length;
 
   return {
-    days: parseInt(days, 10) || 0,
-    ordersCount: orders.length,
+    period: p,
+    days: p === 'service' ? -1 : (parseInt(p, 10) || 0),
+    periodLabel: periodLabels[p] || `${p} jours`,
+    serviceStartedAt,
+    ordersCount: totalCount,
+    cancelledCount,
+    acceptanceRate: totalAll > 0 ? Math.round((totalCount / totalAll) * 100) : 100,
+    onTimeRate: totalCount > 0 ? Math.round(((totalCount - lateCount) / totalCount) * 100) : 100,
     totalRevenue: Number(totalRevenue.toFixed(2)),
-    avgBasket: orders.length ? Number((totalRevenue / orders.length).toFixed(2)) : 0,
+    netProductRevenue: Number(netProductRevenue.toFixed(2)),
+    grossSubtotal: Number(grossSubtotal.toFixed(2)),
+    avgBasket: totalCount ? Number((totalRevenue / totalCount).toFixed(2)) : 0,
+    avgBasketWithoutDelivery: totalCount ? Number((netProductRevenue / totalCount).toFixed(2)) : 0,
     totalDiscounts: Number(totalDiscounts.toFixed(2)),
+    totalPromoDiscounts: Number(totalPromoDiscounts.toFixed(2)),
+    totalLoyaltyDiscounts: Number(totalLoyaltyDiscounts.toFixed(2)),
     totalDeliveryFees: Number(totalDeliveryFees.toFixed(2)),
     deliveryCount,
+    deliveryRevenue: Number(deliveryRevenue.toFixed(2)),
     pickupCount,
+    pickupRevenue: Number(pickupRevenue.toFixed(2)),
     cashCount,
     cashRevenue: Number(cashRevenue.toFixed(2)),
     onlineCount,
     onlineRevenue: Number(onlineRevenue.toFixed(2)),
+    ribCount,
+    ribRevenue: Number(ribRevenue.toFixed(2)),
+    uberEatsSaved30: Number((netProductRevenue * 0.30).toFixed(2)),
+    revenueHT10: Number((totalRevenue / 1.10).toFixed(2)),
+    vat10Amount: Number((totalRevenue - totalRevenue / 1.10).toFixed(2)),
+    driverBreakdown,
+    hourly,
     daily,
     topProducts
   };
@@ -1665,5 +1873,5 @@ module.exports = {
   createDriverAccount, getDriversFleet, getUserById, updateDriverPresence, getDriverCarriedOrders,
   getOrderById, getOrderByTicketToken, getOrderByClientToken, getOrderByStripeSession,
   getUserOrders, getRecentPaidOrders, getActiveKitchenAndScheduledOrders, getDriverActiveOrders,
-  getTodayStats, getOrdersForExport, getAdvancedAnalytics
+  getTodayStats, startNewServiceShift, getOrdersForExport, getAdvancedAnalytics
 };
