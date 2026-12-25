@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { v4: uuidv4 } = require('uuid');
 const { INITIAL_MENU } = require('./menuData');
 const { createAdapter } = require('./sqlAdapter');
+const vault = require('./cryptoVault');
 
 let adapter = null;
 
@@ -44,13 +45,21 @@ function defaultStoreConfig() {
     prepMinutesBeforeLate: 15,
     autoAcceptOrders: true,
     allowCashPayment: true,
-    paymentProvider: 'test',
+    allowBankTransfer: false,
+    paymentProvider: 'test', // 'test' | 'sumup' | 'bank_rib' | 'stripe' | 'revolut_me' | 'revolut_merchant'
+    sumupApiKey: process.env.SUMUP_API_KEY || '',
+    sumupMerchantCode: process.env.SUMUP_MERCHANT_CODE || '',
     stripeSecretKey: process.env.STRIPE_SECRET_KEY || '',
     revolutSecretKey: process.env.REVOLUT_SECRET_KEY || '',
     revolutSandbox: true,
     revolutMeTag: '',
     revolutIban: '',
     revolutAccountName: 'Original’s Metz',
+    bankHolderName: 'Original’s Metz',
+    bankName: '',
+    bankIban: '',
+    bankBic: '',
+    bankVisaPayoutNote: '',
     baseUrl: process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL || 'http://localhost:3100',
     orderCounter: 100,
     printer: {
@@ -303,19 +312,31 @@ async function getMediaAsset(filename) {
   return getDb().get('SELECT filename, mime_type, data_b64 FROM media_assets WHERE filename = ?', [filename]);
 }
 
-// --- STORE CONFIG ---
+// --- STORE CONFIG (DONNÉES BANCAIRES CHIFFRÉES AES-256-GCM AU REPOS) ---
 async function getStore(runner = null) {
   const db = runner || getDb();
   const row = await db.get('SELECT value FROM store_settings WHERE key = ?', ['config']);
   const def = defaultStoreConfig();
   if (!row) return def;
   const parsed = JSON.parse(row.value);
-  return {
+  const merged = {
     ...def,
     ...parsed,
     printer: { ...def.printer, ...(parsed.printer || {}) },
     notifications: { ...def.notifications, ...(parsed.notifications || {}) }
   };
+  // Déchiffrement transparent en mémoire serveur uniquement
+  merged.sumupApiKey = vault.decryptSecret(merged.sumupApiKey);
+  merged.stripeSecretKey = vault.decryptSecret(merged.stripeSecretKey);
+  merged.revolutSecretKey = vault.decryptSecret(merged.revolutSecretKey);
+  merged.revolutIban = vault.decryptSecret(merged.revolutIban);
+  merged.bankIban = vault.decryptSecret(merged.bankIban);
+  merged.bankBic = vault.decryptSecret(merged.bankBic);
+  if (merged.notifications) {
+    merged.notifications.discordWebhook = vault.decryptSecret(merged.notifications.discordWebhook);
+    merged.notifications.telegramBotToken = vault.decryptSecret(merged.notifications.telegramBotToken);
+  }
+  return merged;
 }
 
 function maskSecret(key) {
@@ -324,27 +345,55 @@ function maskSecret(key) {
 }
 
 async function getPublicStore() {
-  const { stripeSecretKey, revolutSecretKey, revolutIban, notifications, ...pub } = await getStore();
+  const { sumupApiKey, stripeSecretKey, revolutSecretKey, revolutIban, bankIban, bankBic, notifications, ...pub } = await getStore();
+  const hasBankRib = Boolean(bankIban && bankIban.trim().length >= 14);
   return {
     ...pub,
+    allowBankTransfer: Boolean(pub.allowBankTransfer && hasBankRib),
+    sumupConfigured: Boolean(sumupApiKey && sumupApiKey.length >= 12 && pub.sumupMerchantCode && pub.sumupMerchantCode.trim().length >= 4),
     stripeConfigured: Boolean(stripeSecretKey && stripeSecretKey.startsWith('sk_')),
     revolutMerchantConfigured: Boolean(revolutSecretKey && revolutSecretKey.length >= 12),
     revolutMeConfigured: Boolean(pub.revolutMeTag && pub.revolutMeTag.trim().length >= 2),
-    revolutIbanConfigured: Boolean(revolutIban && revolutIban.trim().length >= 10)
+    revolutIbanConfigured: Boolean(revolutIban && revolutIban.trim().length >= 10),
+    bankRibConfigured: hasBankRib,
+    bankIbanMasked: vault.maskIban(bankIban)
+  };
+}
+
+function encryptStoreForPersistence(storeObj) {
+  return {
+    ...storeObj,
+    sumupApiKey: vault.encryptSecret(storeObj.sumupApiKey),
+    stripeSecretKey: vault.encryptSecret(storeObj.stripeSecretKey),
+    revolutSecretKey: vault.encryptSecret(storeObj.revolutSecretKey),
+    revolutIban: vault.encryptSecret(storeObj.revolutIban),
+    bankIban: vault.encryptSecret(storeObj.bankIban),
+    bankBic: vault.encryptSecret(storeObj.bankBic),
+    notifications: {
+      ...(storeObj.notifications || {}),
+      discordWebhook: vault.encryptSecret(storeObj.notifications?.discordWebhook),
+      telegramBotToken: vault.encryptSecret(storeObj.notifications?.telegramBotToken)
+    }
   };
 }
 
 async function getSafeAdminStore() {
-  const { stripeSecretKey, revolutSecretKey, notifications, ...rest } = await getStore();
+  const { sumupApiKey, stripeSecretKey, revolutSecretKey, revolutIban, bankIban, bankBic, notifications, ...rest } = await getStore();
   const n = notifications || {};
   return {
     ...rest,
+    sumupConfigured: Boolean(sumupApiKey && sumupApiKey.length >= 12 && rest.sumupMerchantCode && rest.sumupMerchantCode.trim().length >= 4),
+    sumupKeyMasked: maskSecret(sumupApiKey),
     stripeConfigured: Boolean(stripeSecretKey && stripeSecretKey.startsWith('sk_')),
     stripeKeyMasked: maskSecret(stripeSecretKey),
     revolutMerchantConfigured: Boolean(revolutSecretKey && revolutSecretKey.length >= 12),
     revolutKeyMasked: maskSecret(revolutSecretKey),
     revolutMeConfigured: Boolean(rest.revolutMeTag && rest.revolutMeTag.trim().length >= 2),
-    revolutIbanConfigured: Boolean(rest.revolutIban && rest.revolutIban.trim().length >= 10),
+    revolutIbanConfigured: Boolean(revolutIban && revolutIban.trim().length >= 10),
+    revolutIbanMasked: vault.maskIban(revolutIban),
+    bankRibConfigured: Boolean(bankIban && bankIban.trim().length >= 14),
+    bankIbanMasked: vault.maskIban(bankIban),
+    bankBic: bankBic || '',
     notifications: {
       ringtone: n.ringtone || 'uber_pro',
       repeatUntilAck: n.repeatUntilAck !== false,
@@ -364,8 +413,9 @@ async function updateStore(patch) {
   const allowed = [
     'restaurantName', 'address', 'lat', 'lng', 'phone', 'hoursText',
     'isOpen', 'scheduledOpenAt', 'deliveryFee', 'prepMinutesBeforeLate',
-    'autoAcceptOrders', 'allowCashPayment', 'paymentProvider', 'revolutSandbox', 'revolutMeTag',
-    'revolutIban', 'revolutAccountName', 'baseUrl', 'orderCounter'
+    'autoAcceptOrders', 'allowCashPayment', 'allowBankTransfer', 'paymentProvider', 'sumupMerchantCode',
+    'revolutSandbox', 'revolutMeTag', 'revolutAccountName', 'bankHolderName', 'bankName', 'bankVisaPayoutNote',
+    'baseUrl', 'orderCounter'
   ];
   for (const k of allowed) {
     if (patch[k] !== undefined) next[k] = patch[k];
@@ -373,12 +423,45 @@ async function updateStore(patch) {
   if (next.revolutMeTag) {
     next.revolutMeTag = String(next.revolutMeTag).replace(/^https?:\/\/(www\.)?revolut\.me\//i, '').replace(/^@/, '').trim();
   }
-  if (next.revolutIban !== undefined) {
-    next.revolutIban = clip(String(next.revolutIban).toUpperCase().replace(/[^A-Z0-9 ]/g, ''), 42);
+  if (next.revolutAccountName !== undefined) next.revolutAccountName = clip(next.revolutAccountName, 80);
+  if (next.bankHolderName !== undefined) next.bankHolderName = clip(next.bankHolderName, 90);
+  if (next.bankName !== undefined) next.bankName = clip(next.bankName, 80);
+  if (next.bankVisaPayoutNote !== undefined) next.bankVisaPayoutNote = clip(next.bankVisaPayoutNote, 120);
+
+  // Validation ISO 13616 MOD-97 pour RIB / IBAN bancaire & Revolut IBAN
+  if (patch.clearBankIban) {
+    next.bankIban = '';
+  } else if (patch.bankIban && String(patch.bankIban).trim()) {
+    const cleanIban = vault.normalizeIban(patch.bankIban);
+    if (!vault.isValidIban(cleanIban)) {
+      throw new Error('IBAN / RIB invalide : vérifiez les chiffres de votre IBAN (ex : FR76...).');
+    }
+    next.bankIban = vault.formatIban(cleanIban);
   }
-  if (next.revolutAccountName !== undefined) {
-    next.revolutAccountName = clip(next.revolutAccountName, 80);
+  if (patch.bankBic !== undefined) {
+    const cleanBic = String(patch.bankBic || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (cleanBic && !vault.isValidBic(cleanBic)) {
+      throw new Error('Code BIC / SWIFT invalide (8 ou 11 caractères, ex : BNPAFRPPXXX).');
+    }
+    next.bankBic = cleanBic;
   }
+
+  if (patch.clearRevolutIban) {
+    next.revolutIban = '';
+  } else if (patch.revolutIban && String(patch.revolutIban).trim()) {
+    const cleanRevIban = vault.normalizeIban(patch.revolutIban);
+    if (!vault.isValidIban(cleanRevIban)) {
+      throw new Error('IBAN Revolut invalide : vérifiez les chiffres (ex : FR76... ou LT...).');
+    }
+    next.revolutIban = vault.formatIban(cleanRevIban);
+  }
+
+  if (next.sumupMerchantCode !== undefined) {
+    next.sumupMerchantCode = String(next.sumupMerchantCode || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
+  }
+  if (patch.clearSumupKey) next.sumupApiKey = '';
+  else if (patch.sumupApiKey && String(patch.sumupApiKey).trim().length >= 12) next.sumupApiKey = String(patch.sumupApiKey).trim();
+
   if (patch.clearStripeKey) next.stripeSecretKey = '';
   else if (patch.stripeSecretKey && String(patch.stripeSecretKey).startsWith('sk_')) next.stripeSecretKey = String(patch.stripeSecretKey).trim();
 
@@ -405,10 +488,13 @@ async function updateStore(patch) {
     next.notifications = updatedN;
   }
 
+  // Chiffrement AES-256-GCM des données bancaires & clés secrètes avant sauvegarde en base
+  const toStore = encryptStoreForPersistence(next);
+
   await getDb().run(`
     INSERT INTO store_settings (key, value) VALUES (?, ?)
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
-  `, ['config', JSON.stringify(next)]);
+  `, ['config', JSON.stringify(toStore)]);
   return next;
 }
 
@@ -894,7 +980,7 @@ async function createOrder({ user, items, generalNotes, scheduledFor, paymentMet
     await tx.run(`
       INSERT INTO store_settings (key, value) VALUES (?, ?)
       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
-    `, ['config', JSON.stringify(store)]);
+    `, ['config', JSON.stringify(encryptStoreForPersistence(store))]);
     const orderNumber = `WS-${String(nextCounter).padStart(4, '0')}`;
 
     const now = Date.now();
@@ -989,11 +1075,11 @@ async function getOrderByClientToken(t) { return mapOrder(await getDb().get('SEL
 async function getOrderByStripeSession(sid) { return mapOrder(await getDb().get('SELECT * FROM orders WHERE stripe_session_id = ?', [sid])); }
 
 async function getUserOrders(userId, limit = 30) {
-  const rows = await getDb().all("SELECT * FROM orders WHERE user_id = ? AND payment_status IN ('PAID', 'AWAITING_REVOLUT', 'CASH_ON_DELIVERY') ORDER BY created_at DESC LIMIT ?", [userId, limit]);
+  const rows = await getDb().all("SELECT * FROM orders WHERE user_id = ? AND payment_status IN ('PAID', 'AWAITING_REVOLUT', 'AWAITING_TRANSFER', 'CASH_ON_DELIVERY') ORDER BY created_at DESC LIMIT ?", [userId, limit]);
   return Promise.all(rows.map(r => mapOrder(r, false)));
 }
 async function getRecentPaidOrders(limit = 100) {
-  const rows = await getDb().all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'AWAITING_REVOLUT', 'CASH_ON_DELIVERY') ORDER BY created_at DESC LIMIT ?", [limit]);
+  const rows = await getDb().all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'AWAITING_REVOLUT', 'AWAITING_TRANSFER', 'CASH_ON_DELIVERY') ORDER BY created_at DESC LIMIT ?", [limit]);
   return Promise.all(rows.map(r => mapOrder(r, false)));
 }
 async function getActiveKitchenAndScheduledOrders() {

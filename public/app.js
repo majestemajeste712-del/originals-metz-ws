@@ -972,6 +972,17 @@ function openCheckoutModal() {
   setSchedMode(store && !store.isOpen ? 'later' : 'now');
   const cashOpt = document.getElementById('payOptCash');
   if (cashOpt) cashOpt.style.display = store?.allowCashPayment === false ? 'none' : 'block';
+  const ribOpt = document.getElementById('payOptBankRib');
+  const ribEnabled = Boolean((store?.paymentProvider === 'bank_rib' || store?.allowBankTransfer) && store?.bankRibConfigured);
+  if (ribOpt) ribOpt.style.display = ribEnabled ? 'block' : 'none';
+  if (store?.paymentProvider === 'bank_rib' && ribEnabled && payMethod !== 'cash') {
+    payMethod = 'bank_rib';
+  } else if (payMethod === 'bank_rib' && !ribEnabled) {
+    payMethod = 'apple_pay';
+  } else if (payMethod === 'cash' && store?.allowCashPayment === false) {
+    payMethod = 'apple_pay';
+  }
+  document.querySelectorAll('.pay-opt').forEach(el => el.classList.toggle('active', el.dataset.pm === payMethod));
   updatePayHintUI();
   renderCheckoutList();
   document.getElementById('checkoutModal').classList.add('open');
@@ -980,15 +991,20 @@ function openCheckoutModal() {
 function updatePayHintUI() {
   const cw = document.getElementById('cashChangeWrap');
   if (cw) cw.style.display = payMethod === 'cash' ? 'block' : 'none';
-  const btn = document.getElementById('coPayBtn');
-  if (btn) btn.textContent = payMethod === 'cash' ? 'Commander (paiement en espèces)' : 'Payer et commander';
   const prov = store?.paymentProvider || 'test';
+  const isBankRib = payMethod === 'bank_rib' || (payMethod !== 'cash' && prov === 'bank_rib');
+  const btn = document.getElementById('coPayBtn');
+  if (btn) {
+    btn.textContent = payMethod === 'cash'
+      ? 'Commander (paiement en espèces)'
+      : (isBankRib ? 'Commander et afficher le RIB / IBAN' : 'Payer et commander');
+  }
   document.getElementById('coPayHint').textContent =
     payMethod === 'cash' ? 'Vous réglerez directement en espèces au livreur lors de la livraison.'
-    : prov === 'revolut_merchant' ? 'Paiement sécurisé Revolut Business (Apple Pay, Visa, Revolut Pay)'
-    : prov === 'revolut_me' ? (store.revolutMeTag ? `Paiement vers le compte Revolut @${store.revolutMeTag}` : 'Paiement par virement vers le compte Revolut du restaurant')
-    : prov === 'stripe' ? 'Paiement sécurisé Stripe (Apple Pay, Visa, Mastercard)'
-    : 'Mode Test actif (0 € débité) — configurez Revolut ou Stripe dans les réglages pour encaisser.';
+    : isBankRib ? 'Virement bancaire instantané sécurisé vers le RIB du restaurant (référence générée automatiquement).'
+    : prov === 'sumup' ? 'Paiement sécurisé SumUp 3D Secure PCI-DSS (Visa, Mastercard, Apple Pay, Google Pay).'
+    : prov === 'stripe' ? 'Paiement sécurisé 3D Secure PCI-DSS (Apple Pay, Visa, Mastercard) — viré sur le compte bancaire du restaurant.'
+    : 'Mode Test actif (0 € débité) — configurez SumUp, votre RIB bancaire ou Stripe dans les réglages pour encaisser.';
 }
 
 function renderCheckoutList() {
@@ -1050,6 +1066,13 @@ async function submitCheckout() {
     });
     if (res.checkoutUrl) {
       window.location.href = res.checkoutUrl;
+    } else if (res.bankTransfer && res.order) {
+      cart = []; saveCart();
+      closeModal('checkoutModal');
+      myOrders.unshift(res.order);
+      renderNavbar();
+      await openOrderTracking(res.order.id);
+      openBankTransferModal(res.bankTransfer);
     } else if (res.revolutPayUrl && res.order) {
       cart = []; saveCart();
       closeModal('checkoutModal');
@@ -1229,6 +1252,44 @@ function openMyOrders() {
   document.getElementById('myOrdersModal').classList.add('open');
 }
 
+let currentBankTransfer = null;
+
+function openBankTransferModal(info = null) {
+  const data = info || currentBankTransfer;
+  if (!data) { showToast('Coordonnées RIB indisponibles.'); return; }
+  currentBankTransfer = data;
+  document.getElementById('btHolder').textContent = data.holderName || 'Original’s Metz';
+  const bankRow = document.getElementById('btBankRow');
+  if (data.bankName) {
+    bankRow.style.display = 'block';
+    document.getElementById('btBankName').textContent = data.bankName;
+  } else {
+    bankRow.style.display = 'none';
+  }
+  document.getElementById('btAmount').textContent = euro(data.amount);
+  document.getElementById('btIban').textContent = data.iban || '';
+  const bicRow = document.getElementById('btBicRow');
+  if (data.bic) {
+    bicRow.style.display = 'block';
+    document.getElementById('btBic').textContent = data.bic;
+  } else {
+    bicRow.style.display = 'none';
+  }
+  document.getElementById('btRef').textContent = data.reference || '';
+  document.getElementById('bankTransferModal').classList.add('open');
+}
+
+async function copyBankField(elId, label) {
+  const txt = document.getElementById(elId)?.textContent?.trim();
+  if (!txt) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    showToast(`${label} copié dans le presse-papiers.`);
+  } catch {
+    showToast(`${label} : ${txt}`);
+  }
+}
+
 // ==================== SUIVI COMMANDE CLIENT (WAZE METZ + OSM GPS + TICKET QR INTÉGRÉ) ====================
 async function openOrderTracking(orderId) {
   hideAllViews();
@@ -1236,6 +1297,7 @@ async function openOrderTracking(orderId) {
   history.replaceState({}, '', `/?order=${orderId}`);
   const res = await api(`/api/orders/${orderId}`);
   trackedOrder = res.order;
+  currentBankTransfer = res.bankTransfer || null;
   clientMapMode = 'waze';
   switchClientMapMode('waze');
   renderTrackedOrder();
@@ -1338,7 +1400,13 @@ function renderTrackedOrder() {
 
   ['trSt1', 'trSt2', 'trSt3', 'trSt4'].forEach(id => document.getElementById(id).className = 'step-pill');
   const b = document.getElementById('trStatusBadge');
-  if (o.status === 'PREPARING' || o.status === 'SCHEDULED') {
+  const btBanner = document.getElementById('trBankTransferBanner');
+  if (btBanner) btBanner.style.display = (o.paymentStatus === 'AWAITING_TRANSFER' && currentBankTransfer) ? 'flex' : 'none';
+
+  if (o.status === 'PENDING_PAYMENT') {
+    b.textContent = o.paymentStatus === 'AWAITING_TRANSFER' ? 'Virement RIB en attente' : 'Paiement en attente';
+    b.className = 'pill pill-amber';
+  } else if (o.status === 'PREPARING' || o.status === 'SCHEDULED') {
     document.getElementById('trSt1').classList.add('active');
     b.textContent = o.status === 'SCHEDULED' ? 'Planifiée' : 'En préparation';
     b.className = 'pill pill-amber';
@@ -1384,6 +1452,12 @@ function renderTrackedOrder() {
     </div>`).join('');
   document.getElementById('trSub').textContent = euro(o.subtotal);
   document.getElementById('trFee').textContent = euro(o.deliveryFee);
+  const tl = document.getElementById('trTotalLabel');
+  if (tl) {
+    tl.textContent = o.paymentStatus === 'CASH_ON_DELIVERY'
+      ? 'À régler en espèces'
+      : (['AWAITING_TRANSFER', 'AWAITING_REVOLUT'].includes(o.paymentStatus) ? 'Total à virer' : 'Total payé');
+  }
   document.getElementById('trTotal').textContent = euro(o.total);
   renderChatFeed('trChatFeed', o.messages, 'client');
 }
@@ -1507,6 +1581,7 @@ function renderAdminOrders() {
     const badge = o.status === 'DELIVERED' ? '<span class="pill pill-open">Livrée</span>'
       : o.status === 'OUT_FOR_DELIVERY' ? '<span class="pill pill-blue">En livraison</span>'
       : o.status === 'READY_FOR_PICKUP' ? '<span class="pill pill-open">Prête au comptoir</span>'
+      : o.status === 'PENDING_PAYMENT' ? `<span class="pill pill-amber">${o.paymentStatus === 'AWAITING_TRANSFER' ? 'Virement RIB à vérifier' : 'Paiement à vérifier'}</span>`
       : o.status === 'SCHEDULED' ? '<span class="pill pill-neutral">Planifiée</span>'
       : o.isLate ? '<span class="pill pill-closed">En retard</span>'
       : '<span class="pill pill-amber">En préparation</span>';
@@ -1528,6 +1603,7 @@ function renderAdminOrders() {
           </div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${o.paymentStatus === 'AWAITING_TRANSFER' ? `<button class="btn btn-amber btn-sm" onclick="adminConfirmRevolut('${o.id}')">Confirmer virement RIB reçu</button>` : ''}
           ${o.paymentStatus === 'AWAITING_REVOLUT' ? `<button class="btn btn-amber btn-sm" onclick="adminConfirmRevolut('${o.id}')">Confirmer Revolut reçu</button>` : ''}
           <a class="btn btn-ink btn-sm" href="/ticket/${o.id}?token=${encodeURIComponent(token)}" target="_blank">${SVG.printer} Ticket WS</a>
           ${o.status === 'PREPARING' || o.status === 'SCHEDULED' ? `<button class="btn btn-blue btn-sm" onclick="adminSetStatus('${o.id}','READY_FOR_PICKUP')">Marquer prête</button>` : ''}
@@ -1556,7 +1632,7 @@ async function adminConfirmRevolut(id) {
   try {
     await api(`/api/admin/orders/${id}/confirm-payment`, { method: 'POST' });
     await loadAdminState();
-    showToast('Paiement Revolut confirmé et envoyé en cuisine.');
+    showToast('Paiement confirmé et commande envoyée en cuisine.');
   } catch (err) { showToast(err.message); }
 }
 
@@ -1983,21 +2059,16 @@ async function adminUnbanIp(ip) {
   showToast('IP débloquée.');
 }
 
-// --- RÉGLAGES & REVOLUT ---
+// --- RÉGLAGES & BANQUE (SUMUP / RIB / VISA / ESPÈCES) ---
 function togglePayProviderFields() {
   const p = document.getElementById('asPayProvider')?.value;
-  ['revolut_me', 'revolut_merchant', 'stripe'].forEach(k => {
+  const allowRib = document.getElementById('asAllowBankTransfer')?.checked;
+  const ribBox = document.getElementById('payBox-bank_rib');
+  if (ribBox) ribBox.style.display = (p === 'bank_rib' || allowRib) ? 'block' : 'none';
+  ['sumup', 'stripe'].forEach(k => {
     const el = document.getElementById('payBox-' + k);
     if (el) el.style.display = p === k ? 'block' : 'none';
   });
-  updateRevTagPreview();
-}
-
-function updateRevTagPreview() {
-  const el = document.getElementById('revTagPreview');
-  const raw = (document.getElementById('asRevTag')?.value || '').replace(/^https?:\/\/(www\.)?revolut\.me\//i, '').replace(/^@/, '').trim();
-  if (!el) return;
-  el.textContent = raw ? `Lien de paiement client : https://revolut.me/${raw}` : '';
 }
 
 function fillAdminSettings() {
@@ -2019,15 +2090,32 @@ function fillAdminSettings() {
   document.getElementById('asTgChatId').value = n.telegramChatId || '';
   updateBrowserNotifState();
 
-  document.getElementById('asPayProvider').value = adminStore.paymentProvider || 'test';
+  const provVal = ['test', 'sumup', 'bank_rib', 'stripe'].includes(adminStore.paymentProvider) ? adminStore.paymentProvider : 'test';
+  document.getElementById('asPayProvider').value = provVal;
   const ac = document.getElementById('asAllowCash');
   if (ac) ac.checked = adminStore.allowCashPayment !== false;
-  document.getElementById('asRevName').value = adminStore.revolutAccountName || 'Original’s Metz';
-  document.getElementById('asRevTag').value = adminStore.revolutMeTag || '';
-  document.getElementById('asRevIban').value = adminStore.revolutIban || '';
-  document.getElementById('asRevKey').value = '';
-  document.getElementById('asRevKey').placeholder = adminStore.revolutMerchantConfigured ? `Configurée (${adminStore.revolutKeyMasked})` : 'sk_...';
-  document.getElementById('asRevSandbox').checked = adminStore.revolutSandbox !== false;
+  const abt = document.getElementById('asAllowBankTransfer');
+  if (abt) abt.checked = Boolean(adminStore.allowBankTransfer);
+
+  document.getElementById('asSumupMerchant').value = adminStore.sumupMerchantCode || '';
+  document.getElementById('asSumupKey').value = '';
+  document.getElementById('asSumupKey').placeholder = adminStore.sumupConfigured
+    ? `Clé chiffrée enregistrée (${adminStore.sumupKeyMasked})`
+    : 'sup_sk_...';
+  const sks = document.getElementById('sumupKeyStatus');
+  if (sks) sks.textContent = adminStore.sumupConfigured ? `SumUp prêt — clé chiffrée AES-256 (${adminStore.sumupKeyMasked})` : '';
+
+  document.getElementById('asBankHolder').value = adminStore.bankHolderName || 'Original’s Metz';
+  document.getElementById('asBankName').value = adminStore.bankName || '';
+  document.getElementById('asBankIban').value = '';
+  document.getElementById('asBankIban').placeholder = adminStore.bankRibConfigured
+    ? `RIB chiffré enregistré (${adminStore.bankIbanMasked})`
+    : 'Ex : FR76 3000 6000 0112 3456 7890 189';
+  const bis = document.getElementById('bankIbanStatus');
+  if (bis) bis.textContent = adminStore.bankRibConfigured ? `Enregistré en coffre-fort AES-256 : ${adminStore.bankIbanMasked}` : '';
+  document.getElementById('asBankBic').value = adminStore.bankBic || '';
+  document.getElementById('asBankVisaNote').value = adminStore.bankVisaPayoutNote || '';
+
   document.getElementById('asStripe').value = '';
   document.getElementById('asStripe').placeholder = adminStore.stripeConfigured ? `Configurée (${adminStore.stripeKeyMasked})` : 'sk_test_... ou sk_live_...';
   togglePayProviderFields();
@@ -2058,11 +2146,14 @@ async function adminSaveSettings() {
         },
         paymentProvider: document.getElementById('asPayProvider').value,
         allowCashPayment: document.getElementById('asAllowCash')?.checked !== false,
-        revolutAccountName: document.getElementById('asRevName').value.trim(),
-        revolutMeTag: document.getElementById('asRevTag').value.trim(),
-        revolutIban: document.getElementById('asRevIban').value.trim(),
-        revolutSecretKey: document.getElementById('asRevKey').value.trim(),
-        revolutSandbox: document.getElementById('asRevSandbox').checked,
+        allowBankTransfer: Boolean(document.getElementById('asAllowBankTransfer')?.checked),
+        sumupMerchantCode: document.getElementById('asSumupMerchant').value.trim(),
+        sumupApiKey: document.getElementById('asSumupKey').value.trim(),
+        bankHolderName: document.getElementById('asBankHolder').value.trim(),
+        bankName: document.getElementById('asBankName').value.trim(),
+        bankIban: document.getElementById('asBankIban').value.trim(),
+        bankBic: document.getElementById('asBankBic').value.trim(),
+        bankVisaPayoutNote: document.getElementById('asBankVisaNote').value.trim(),
         stripeSecretKey: document.getElementById('asStripe').value.trim(),
         printer: {
           mode: document.getElementById('asPrintMode').value,
@@ -2073,9 +2164,9 @@ async function adminSaveSettings() {
       })
     });
     adminStore = r.store;
+    fillAdminSettings();
     renderAdminStoreBar();
-    updateRevTagPreview();
-    showToast('Configuration enregistrée.');
+    showToast('Configuration SumUp & banque enregistrée (chiffrée AES-256).');
   } catch (err) { showToast(err.message); }
 }
 

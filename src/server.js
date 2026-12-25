@@ -389,6 +389,87 @@ app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.
       return res.status(201).json(result);
     }
 
+    // MODE VIREMENT BANCAIRE DIRECT SUR RIB / IBAN (toutes banques FR/UE, chiffré AES-256-GCM)
+    if (paymentMethod === 'bank_rib' || provider === 'bank_rib') {
+      if (!store.bankIban) {
+        return res.status(400).json({ error: 'Le RIB / IBAN bancaire du restaurant n’est pas encore configuré.' });
+      }
+      if (paymentMethod === 'bank_rib' && provider !== 'bank_rib' && !store.allowBankTransfer) {
+        return res.status(400).json({ error: 'Le paiement par virement bancaire (RIB) est désactivé.' });
+      }
+      const transferOrder = await db.createOrder({
+        user: req.user, items, generalNotes, scheduledFor,
+        paymentMethod: 'virement bancaire (RIB)',
+        paymentStatus: 'AWAITING_TRANSFER',
+        clientLat, clientLng
+      });
+      const enriched = await enrichOrderWithQr(transferOrder, baseUrl);
+      const notif = await db.addAdminNotification({
+        type: 'order',
+        title: `Virement RIB ${transferOrder.orderNumber} — ${transferOrder.total.toFixed(2).replace('.', ',')} €`,
+        body: `${transferOrder.customerName} (${transferOrder.customerPhone}) • En attente de vérification du virement`,
+        orderId: transferOrder.id
+      });
+      realtime.emit('admin', 'order_new', {
+        order: transferOrder,
+        stats: await db.getTodayStats(),
+        notification: notif,
+        unreadNotifications: await db.getUnreadNotificationCount(),
+        users: await db.getAllUsersWithStats()
+      });
+      notifier.notifyNewOrder(transferOrder, store, baseUrl).catch(() => {});
+      return res.status(201).json({
+        order: enriched,
+        bankTransfer: {
+          holderName: store.bankHolderName || store.restaurantName,
+          bankName: store.bankName || '',
+          iban: store.bankIban,
+          bic: store.bankBic || '',
+          reference: transferOrder.orderNumber,
+          amount: transferOrder.total
+        }
+      });
+    }
+
+    // MODE SUMUP HOSTED CHECKOUT (Carte Visa / Mastercard / Apple Pay / Google Pay — PCI-DSS 3D Secure)
+    if (provider === 'sumup') {
+      if (!store.sumupApiKey || !store.sumupMerchantCode) {
+        return res.status(400).json({ error: 'SumUp n’est pas encore configuré : renseignez votre Code Marchand et votre Clé API dans ADMINSHOP → Réglages & Banque.' });
+      }
+      const pendingOrder = await db.createOrder({
+        user: req.user, items, generalNotes, scheduledFor,
+        paymentMethod: 'sumup (' + (paymentMethod || 'carte') + ')',
+        paymentStatus: 'PENDING',
+        clientLat, clientLng
+      });
+      const sumupRes = await fetch('https://api.sumup.com/v0.1/checkouts', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${store.sumupApiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          checkout_reference: `${pendingOrder.orderNumber}-${pendingOrder.id.slice(0, 8)}`,
+          amount: Number(pendingOrder.total.toFixed(2)),
+          currency: 'EUR',
+          merchant_code: store.sumupMerchantCode,
+          description: `Commande ${pendingOrder.orderNumber} — ${store.restaurantName}`,
+          redirect_url: `${baseUrl}/api/sumup/success?order_id=${pendingOrder.id}`,
+          return_url: `${baseUrl}/api/sumup/webhook`,
+          hosted_checkout: { enabled: true }
+        }),
+        signal: AbortSignal.timeout(10000)
+      });
+      const sumupData = await sumupRes.json().catch(() => ({}));
+      if (!sumupRes.ok || !sumupData.hosted_checkout_url) {
+        return res.status(400).json({
+          error: sumupData.message || sumupData.error_message || 'Erreur API SumUp : vérifiez votre Clé API (sup_sk_...) et votre Code Marchand.'
+        });
+      }
+      await db.updateOrderFields(pendingOrder.id, { stripeSessionId: sumupData.id });
+      return res.json({ checkoutUrl: sumupData.hosted_checkout_url, orderId: pendingOrder.id });
+    }
+
     if (provider === 'revolut_merchant' && store.revolutSecretKey) {
       const pendingOrder = await db.createOrder({
         user: req.user, items, generalNotes, scheduledFor,
@@ -454,7 +535,10 @@ app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.
       });
     }
 
-    if (provider === 'stripe' && store.stripeSecretKey && store.stripeSecretKey.startsWith('sk_')) {
+    if (provider === 'stripe') {
+      if (!store.stripeSecretKey || !store.stripeSecretKey.startsWith('sk_')) {
+        return res.status(400).json({ error: 'Stripe n’est pas encore configuré : renseignez votre clé secrète (sk_...) dans ADMINSHOP → Réglages & Banque.' });
+      }
       const pendingOrder = await db.createOrder({
         user: req.user, items, generalNotes, scheduledFor,
         paymentMethod: paymentMethod || 'stripe', paymentStatus: 'PENDING',
@@ -505,6 +589,56 @@ app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.
     res.status(201).json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
+  }
+});
+
+async function verifyAndFinalizeSumUpOrder(order, baseUrl) {
+  const store = await db.getStore();
+  if (!order || !order.stripeSessionId || !store.sumupApiKey) return null;
+  if (order.paymentStatus === 'PAID') return order;
+
+  const r = await fetch(`https://api.sumup.com/v0.1/checkouts/${encodeURIComponent(order.stripeSessionId)}`, {
+    headers: { Authorization: `Bearer ${store.sumupApiKey}` },
+    signal: AbortSignal.timeout(8000)
+  });
+  if (!r.ok) return null;
+  const s = await r.json().catch(() => ({}));
+  const expectedCents = Math.round(Number(order.total) * 100);
+  const actualCents = Math.round(Number(s.amount) * 100);
+  if (String(s.status || '').toUpperCase() !== 'PAID' || String(s.currency || '').toUpperCase() !== 'EUR' || actualCents !== expectedCents) {
+    return null;
+  }
+
+  const prepMs = (Number(store.prepMinutesBeforeLate) || 15) * 60 * 1000;
+  const schedMs = order.scheduledFor ? new Date(order.scheduledFor).getTime() : null;
+  const targetStatus = (schedMs && schedMs > Date.now() + prepMs) ? 'SCHEDULED' : 'PREPARING';
+
+  const locked = await db.markOrderPaidAtomic(order.id, targetStatus);
+  if (locked) await dispatchOrderToKitchen(locked, baseUrl);
+  return db.getOrderById(order.id);
+}
+
+app.get('/api/sumup/success', async (req, res) => {
+  try {
+    const order = await db.getOrderById(req.query.order_id);
+    if (!order) return res.redirect('/');
+    await verifyAndFinalizeSumUpOrder(order, await getBaseUrl(req));
+    res.redirect(`/?order=${order.id}&paid=1`);
+  } catch {
+    res.redirect('/');
+  }
+});
+
+app.post('/api/sumup/webhook', async (req, res) => {
+  try {
+    const checkoutId = req.body?.id;
+    if (checkoutId) {
+      const order = await db.getOrderByStripeSession(String(checkoutId));
+      if (order) await verifyAndFinalizeSumUpOrder(order, await getBaseUrl(req));
+    }
+    res.json({ received: true });
+  } catch {
+    res.status(400).json({ received: false });
   }
 });
 
@@ -590,7 +724,21 @@ app.get('/api/orders/:id', requireAuth, async (req, res) => {
   if (!order) return res.status(404).json({ error: 'Commande introuvable.' });
   const canViewAny = req.user.role === 'admin' || req.user.role === 'driver' || req.user.permissions?.canDeliver || req.user.permissions?.canManageOrders;
   if (!canViewAny && order.userId !== req.user.id) return res.status(403).json({ error: 'Accès non autorisé.' });
-  res.json({ order: await enrichOrderWithQr(order, await getBaseUrl(req)), store: await db.getPublicStore() });
+  let bankTransfer = null;
+  if (order.paymentStatus === 'AWAITING_TRANSFER') {
+    const fullStore = await db.getStore();
+    if (fullStore.bankIban) {
+      bankTransfer = {
+        holderName: fullStore.bankHolderName || fullStore.restaurantName,
+        bankName: fullStore.bankName || '',
+        iban: fullStore.bankIban,
+        bic: fullStore.bankBic || '',
+        reference: order.orderNumber,
+        amount: order.total
+      };
+    }
+  }
+  res.json({ order: await enrichOrderWithQr(order, await getBaseUrl(req)), store: await db.getPublicStore(), bankTransfer });
 });
 
 app.post('/api/orders/:id/messages', requireAuth, requirePerm('canChat'), async (req, res) => {
@@ -783,7 +931,11 @@ app.post('/api/admin/notifications/test', requireRole('admin'), async (req, res)
 app.post('/api/admin/orders/:id/confirm-payment', requirePerm('canManageOrders'), async (req, res) => {
   const order = await db.getOrderById(req.params.id);
   if (!order) return res.status(404).json({ error: 'Commande introuvable.' });
-  const locked = await db.markOrderPaidAtomic(order.id, 'PREPARING');
+  const store = await db.getStore();
+  const prepMs = (Number(store.prepMinutesBeforeLate) || 15) * 60 * 1000;
+  const schedMs = order.scheduledFor ? new Date(order.scheduledFor).getTime() : null;
+  const targetStatus = (schedMs && schedMs > Date.now() + prepMs) ? 'SCHEDULED' : 'PREPARING';
+  const locked = await db.markOrderPaidAtomic(order.id, targetStatus);
   if (locked) await dispatchOrderToKitchen(locked, await getBaseUrl(req));
   res.json({ order: await db.getOrderById(order.id) });
 });
@@ -799,11 +951,15 @@ app.post('/api/admin/security/ban', requirePerm('canManageStore'), (req, res) =>
 });
 
 app.put('/api/admin/store', requirePerm('canManageStore'), async (req, res) => {
-  await db.updateStore(req.body);
-  const [pubStore, safeAdmin] = await Promise.all([db.getPublicStore(), db.getSafeAdminStore()]);
-  realtime.emit('public', 'store_updated', { store: pubStore });
-  realtime.emit('admin', 'store_updated', { store: safeAdmin });
-  res.json({ store: safeAdmin });
+  try {
+    await db.updateStore(req.body);
+    const [pubStore, safeAdmin] = await Promise.all([db.getPublicStore(), db.getSafeAdminStore()]);
+    realtime.emit('public', 'store_updated', { store: pubStore });
+    realtime.emit('admin', 'store_updated', { store: safeAdmin });
+    res.json({ store: safeAdmin });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 app.patch('/api/admin/menu/:id/availability', requirePerm('canManageMenu'), async (req, res) => {
@@ -914,7 +1070,7 @@ app.get('/ticket/:id', requireRole('admin', 'driver'), async (req, res) => {
     .btn { background:#000; color:#fff; border:none; padding:10px 18px; border-radius:6px; cursor:pointer; font-family:sans-serif; font-weight:bold; }
     @media print { body { background:#fff; padding:0; } .ticket { box-shadow:none; width:100%; } .no-print { display:none; } }
   </style></head><body><div class="ticket">
-    <div class="ws-head"><div class="ws-logo">WS</div><div class="ws-sub">TICKET CUISINE • ${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'À ENCAISSER EN ESPÈCES' : 'COMMANDE PAYÉE'}</div></div>
+    <div class="ws-head"><div class="ws-logo">WS</div><div class="ws-sub">TICKET CUISINE • ${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'À ENCAISSER EN ESPÈCES' : (['AWAITING_TRANSFER', 'AWAITING_REVOLUT'].includes(order.paymentStatus) ? 'VIREMENT EN ATTENTE' : 'COMMANDE PAYÉE')}</div></div>
     <div class="order-box"><div class="order-num">${escapeHtml(order.orderNumber)}</div><div><strong>${escapeHtml(order.restaurantName)}</strong></div></div>
     ${order.scheduledFor ? `<div class="sched">PLANIFIÉE : ${escapeHtml(new Date(order.scheduledFor).toLocaleString('fr-FR'))}</div>` : ''}
     <div class="meta">
@@ -929,7 +1085,7 @@ app.get('/ticket/:id', requireRole('admin', 'driver'), async (req, res) => {
     <div class="totals">
       <div class="trow"><span>Sous-total</span><span>${order.subtotal.toFixed(2)} €</span></div>
       <div class="trow"><span>Livraison</span><span>${order.deliveryFee.toFixed(2)} €</span></div>
-      <div class="trow big"><span>${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'À ENCAISSER (ESPÈCES)' : 'TOTAL PAYÉ'}</span><span>${order.total.toFixed(2)} €</span></div>
+      <div class="trow big"><span>${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'À ENCAISSER (ESPÈCES)' : (['AWAITING_TRANSFER', 'AWAITING_REVOLUT'].includes(order.paymentStatus) ? 'TOTAL À VÉRIFIER' : 'TOTAL PAYÉ')}</span><span>${order.total.toFixed(2)} €</span></div>
     </div>
     <div class="qr-box">
       <img src="${enriched.ticketQrDataUrl}" alt="QR Livreur" />
@@ -967,13 +1123,13 @@ app.get('/invoice/:id', requireAuth, async (req, res) => {
   </style></head><body><div class="inv">
     <div class="top">
       <div><span class="ws">WS</span><div style="font-weight:800;margin-top:6px;">${escapeHtml(order.restaurantName)}</div></div>
-      <div style="text-align:right;font-size:13px;"><strong>TICKET ${escapeHtml(order.orderNumber)}</strong><br/>${escapeHtml(new Date(order.createdAt).toLocaleString('fr-FR'))}<br/><span style="color:${order.paymentStatus === 'CASH_ON_DELIVERY' ? '#b45309' : '#15803d'};font-weight:700;">${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'ESPÈCES À LA LIVRAISON' : 'PAYÉE (' + escapeHtml(order.paymentMethod.toUpperCase()) + ')'}</span></div>
+      <div style="text-align:right;font-size:13px;"><strong>TICKET ${escapeHtml(order.orderNumber)}</strong><br/>${escapeHtml(new Date(order.createdAt).toLocaleString('fr-FR'))}<br/><span style="color:${order.paymentStatus === 'PAID' ? '#15803d' : '#b45309'};font-weight:700;">${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'ESPÈCES À LA LIVRAISON' : (['AWAITING_TRANSFER', 'AWAITING_REVOLUT'].includes(order.paymentStatus) ? 'VIREMENT EN ATTENTE' : 'PAYÉE (' + escapeHtml(order.paymentMethod.toUpperCase()) + ')')}</span></div>
     </div>
     <div style="font-size:13px;line-height:1.6;"><strong>Client :</strong> ${escapeHtml(order.customerName)} (${escapeHtml(order.customerPhone)})<br/><strong>Livraison :</strong> ${escapeHtml(order.address)} ${order.addressDetails ? '• ' + escapeHtml(order.addressDetails) : ''}</div>
     <table><tbody>${itemsHtml}</tbody></table>
     <div style="display:flex;justify-content:space-between;font-size:14px;color:#475569;"><span>Sous-total</span><span>${order.subtotal.toFixed(2)} €</span></div>
     <div style="display:flex;justify-content:space-between;font-size:14px;color:#475569;margin-top:4px;"><span>Livraison</span><span>${order.deliveryFee.toFixed(2)} €</span></div>
-    <div class="tot"><span>${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'TOTAL À RÉGLER EN ESPÈCES' : 'TOTAL TTC PAYÉ'}</span><span>${order.total.toFixed(2)} €</span></div>
+    <div class="tot"><span>${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'TOTAL À RÉGLER EN ESPÈCES' : (['AWAITING_TRANSFER', 'AWAITING_REVOLUT'].includes(order.paymentStatus) ? 'TOTAL À VIRER (RIB)' : 'TOTAL TTC PAYÉ')}</span><span>${order.total.toFixed(2)} €</span></div>
     <div class="qr"><img src="${enriched.clientQrDataUrl}" width="165" alt="QR Ticket" /><div style="font-size:12px;color:#475569;margin-top:6px;">Présentez ce ticket au livreur pour clôturer votre commande.</div><div class="no-print"><button class="btn" onclick="window.print()">Imprimer / Enregistrer PDF</button></div></div>
   </div></body></html>`);
 });
