@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { v4: uuidv4 } = require('uuid');
 const { INITIAL_MENU } = require('./menuData');
 const { createAdapter } = require('./sqlAdapter');
+const v2Catalog = require('./v2Catalog');
 
 let adapter = null;
 
@@ -40,6 +41,9 @@ function defaultStoreConfig() {
     isOpen: true,
     scheduledOpenAt: null,
     deliveryFee: 5.00,
+    deliveryZones: v2Catalog.DEFAULT_DELIVERY_ZONES,
+    clickAndCollectEnabled: true,
+    loyaltyEnabled: true,
     minOrder: 0,
     prepMinutesBeforeLate: 15,
     autoAcceptOrders: true,
@@ -103,6 +107,7 @@ async function init() {
       lng DOUBLE PRECISION,
       password_hash TEXT NOT NULL,
       permissions_json TEXT,
+      loyalty_points INTEGER DEFAULT 0,
       created_at TEXT NOT NULL
     );
 
@@ -145,6 +150,14 @@ async function init() {
       subtotal DOUBLE PRECISION NOT NULL,
       delivery_fee DOUBLE PRECISION NOT NULL,
       total DOUBLE PRECISION NOT NULL,
+      fulfillment_type TEXT DEFAULT 'delivery',
+      delivery_zone_name TEXT,
+      promo_code TEXT,
+      promo_discount DOUBLE PRECISION DEFAULT 0,
+      loyalty_reward_id TEXT,
+      loyalty_points_spent INTEGER DEFAULT 0,
+      loyalty_points_earned INTEGER DEFAULT 0,
+      loyalty_discount DOUBLE PRECISION DEFAULT 0,
       payment_method TEXT NOT NULL,
       payment_status TEXT NOT NULL,
       stripe_session_id TEXT,
@@ -212,6 +225,27 @@ async function init() {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS promo_codes (
+      code TEXT PRIMARY KEY,
+      type TEXT NOT NULL,
+      value DOUBLE PRECISION NOT NULL,
+      min_order DOUBLE PRECISION DEFAULT 0,
+      max_uses INTEGER DEFAULT 0,
+      uses_count INTEGER DEFAULT 0,
+      active INTEGER DEFAULT 1,
+      expires_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS loyalty_history (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      order_id TEXT,
+      delta INTEGER NOT NULL,
+      reason TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(payment_status, status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, payment_status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_orders_stripe ON orders(stripe_session_id);
@@ -219,23 +253,50 @@ async function init() {
     CREATE INDEX IF NOT EXISTS idx_reviews_item ON reviews(menu_item_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_admin_notif_created ON admin_notifications(is_read, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_loyalty_user ON loyalty_history(user_id, created_at DESC);
   `);
 
-  // Migration douce permissions_json + RLS de défense en profondeur sur PostgreSQL/Supabase
+  // Migrations douces V2 + RLS sur PostgreSQL/Supabase
   if (db.mode === 'postgres') {
     await db.exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS permissions_json TEXT;');
+    await db.exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS loyalty_points INTEGER DEFAULT 0;');
+    await db.exec("ALTER TABLE orders ADD COLUMN IF NOT EXISTS fulfillment_type TEXT DEFAULT 'delivery';");
+    await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_zone_name TEXT;');
+    await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS promo_code TEXT;');
+    await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS promo_discount DOUBLE PRECISION DEFAULT 0;');
+    await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS loyalty_reward_id TEXT;');
+    await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS loyalty_points_spent INTEGER DEFAULT 0;');
+    await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS loyalty_points_earned INTEGER DEFAULT 0;');
+    await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS loyalty_discount DOUBLE PRECISION DEFAULT 0;');
     const tables = [
-      'store_settings', 'users', 'sessions', 'menu_items', 'orders',
-      'order_messages', 'reviews', 'polls', 'poll_votes', 'admin_notifications', 'media_assets'
+      'store_settings', 'users', 'sessions', 'menu_items', 'orders', 'order_messages',
+      'reviews', 'polls', 'poll_votes', 'admin_notifications', 'media_assets', 'promo_codes', 'loyalty_history'
     ];
     for (const t of tables) {
       await db.exec(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY;`).catch(() => {});
     }
   } else {
     const userCols = await db.all('PRAGMA table_info(users)');
-    if (!userCols.some(c => c.name === 'permissions_json')) {
-      await db.exec('ALTER TABLE users ADD COLUMN permissions_json TEXT;');
-    }
+    if (!userCols.some(c => c.name === 'permissions_json')) await db.exec('ALTER TABLE users ADD COLUMN permissions_json TEXT;');
+    if (!userCols.some(c => c.name === 'loyalty_points')) await db.exec('ALTER TABLE users ADD COLUMN loyalty_points INTEGER DEFAULT 0;');
+    const ordCols = await db.all('PRAGMA table_info(orders)');
+    const addOrdCol = async (name, def) => { if (!ordCols.some(c => c.name === name)) await db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${def};`); };
+    await addOrdCol('fulfillment_type', "TEXT DEFAULT 'delivery'");
+    await addOrdCol('delivery_zone_name', 'TEXT');
+    await addOrdCol('promo_code', 'TEXT');
+    await addOrdCol('promo_discount', 'DOUBLE PRECISION DEFAULT 0');
+    await addOrdCol('loyalty_reward_id', 'TEXT');
+    await addOrdCol('loyalty_points_spent', 'INTEGER DEFAULT 0');
+    await addOrdCol('loyalty_points_earned', 'INTEGER DEFAULT 0');
+    await addOrdCol('loyalty_discount', 'DOUBLE PRECISION DEFAULT 0');
+  }
+
+  // Codes promo V2 d'exemple (éditables / supprimables par ADMINSHOP)
+  const promoCnt = await db.get('SELECT COUNT(*) as c FROM promo_codes');
+  if (Number(promoCnt?.c || 0) === 0) {
+    const now = new Date().toISOString();
+    await db.run('INSERT INTO promo_codes (code, type, value, min_order, max_uses, uses_count, active, created_at) VALUES (?, ?, ?, ?, ?, 0, 1, ?)', ['BIENVENUE10', 'percent', 10, 10, 0, now]);
+    await db.run('INSERT INTO promo_codes (code, type, value, min_order, max_uses, uses_count, active, created_at) VALUES (?, ?, ?, ?, ?, 0, 1, ?)', ['LIVRAISON0', 'free_delivery', 0, 15, 0, now]);
   }
 
   const cfgRow = await db.get('SELECT value FROM store_settings WHERE key = ?', ['config']);
@@ -363,9 +424,9 @@ async function updateStore(patch) {
   const next = { ...current };
   const allowed = [
     'restaurantName', 'address', 'lat', 'lng', 'phone', 'hoursText',
-    'isOpen', 'scheduledOpenAt', 'deliveryFee', 'prepMinutesBeforeLate',
-    'autoAcceptOrders', 'allowCashPayment', 'paymentProvider', 'revolutSandbox', 'revolutMeTag',
-    'revolutIban', 'revolutAccountName', 'baseUrl', 'orderCounter'
+    'isOpen', 'scheduledOpenAt', 'deliveryFee', 'deliveryZones', 'clickAndCollectEnabled', 'loyaltyEnabled',
+    'prepMinutesBeforeLate', 'autoAcceptOrders', 'allowCashPayment', 'paymentProvider', 'revolutSandbox',
+    'revolutMeTag', 'revolutIban', 'revolutAccountName', 'baseUrl', 'orderCounter'
   ];
   for (const k of allowed) {
     if (patch[k] !== undefined) next[k] = patch[k];
@@ -452,6 +513,7 @@ function mapUser(row) {
     addressDetails: row.address_details || '',
     lat: row.lat,
     lng: row.lng,
+    loyaltyPoints: Number(row.loyalty_points || 0),
     permissions: perms,
     createdAt: row.created_at
   };
@@ -841,7 +903,177 @@ async function markAdminNotificationsRead(notifId = null) {
   return getUnreadNotificationCount();
 }
 
-// --- COMMANDES ---
+// --- CODES PROMO V2 ---
+async function getPromoCodes() {
+  const rows = await getDb().all('SELECT * FROM promo_codes ORDER BY created_at DESC');
+  return rows.map(r => ({
+    code: r.code, type: r.type, value: Number(r.value),
+    minOrder: Number(r.min_order || 0), maxUses: Number(r.max_uses || 0),
+    usesCount: Number(r.uses_count || 0), active: Boolean(r.active),
+    expiresAt: r.expires_at || null, createdAt: r.created_at
+  }));
+}
+
+async function validatePromoCode(code, subtotal, deliveryFee, runner = null) {
+  const clean = String(code || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  if (!clean) return { valid: false, code: null, discount: 0, freeDelivery: false, message: '' };
+  const db = runner || getDb();
+  const row = await db.get('SELECT * FROM promo_codes WHERE code = ?', [clean]);
+  if (!row || !row.active) return { valid: false, code: clean, discount: 0, freeDelivery: false, message: 'Code promo invalide ou inactif.' };
+  if (row.expires_at && Date.now() > new Date(row.expires_at).getTime()) {
+    return { valid: false, code: clean, discount: 0, freeDelivery: false, message: 'Ce code promo est expiré.' };
+  }
+  if (Number(row.max_uses) > 0 && Number(row.uses_count) >= Number(row.max_uses)) {
+    return { valid: false, code: clean, discount: 0, freeDelivery: false, message: 'Ce code promo a atteint sa limite.' };
+  }
+  const minOrd = Number(row.min_order || 0);
+  if (subtotal < minOrd) {
+    return { valid: false, code: clean, discount: 0, freeDelivery: false, message: `Minimum ${minOrd.toFixed(2).replace('.', ',')} € requis pour ce code.` };
+  }
+  if (row.type === 'percent') {
+    const pct = Math.max(1, Math.min(80, Number(row.value) || 0));
+    const discount = Number(((subtotal * pct) / 100).toFixed(2));
+    return { valid: true, code: clean, discount, freeDelivery: false, message: `Code ${clean} appliqué (-${pct} %)` };
+  }
+  if (row.type === 'fixed') {
+    const discount = Number(Math.min(subtotal, Math.max(0, Number(row.value) || 0)).toFixed(2));
+    return { valid: true, code: clean, discount, freeDelivery: false, message: `Code ${clean} appliqué (-${discount.toFixed(2).replace('.', ',')} €)` };
+  }
+  if (row.type === 'free_delivery') {
+    const discount = Number(Math.max(0, deliveryFee).toFixed(2));
+    return { valid: true, code: clean, discount, freeDelivery: true, message: `Code ${clean} appliqué (livraison offerte)` };
+  }
+  return { valid: false, code: clean, discount: 0, freeDelivery: false, message: 'Type de code invalide.' };
+}
+
+async function upsertPromoCode(data) {
+  const code = String(data.code || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
+  if (code.length < 3) throw new Error('Le code doit contenir au moins 3 caractères (lettres/chiffres).');
+  const type = ['percent', 'fixed', 'free_delivery'].includes(data.type) ? data.type : 'percent';
+  const value = type === 'free_delivery' ? 0 : Math.max(0, Number(data.value) || 0);
+  const minOrder = Math.max(0, Number(data.minOrder) || 0);
+  const maxUses = Math.max(0, parseInt(data.maxUses, 10) || 0);
+  const expiresAt = data.expiresAt || null;
+  await getDb().run(`
+    INSERT INTO promo_codes (code, type, value, min_order, max_uses, uses_count, active, expires_at, created_at)
+    VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)
+    ON CONFLICT (code) DO UPDATE SET type = EXCLUDED.type, value = EXCLUDED.value, min_order = EXCLUDED.min_order, max_uses = EXCLUDED.max_uses, expires_at = EXCLUDED.expires_at, active = 1
+  `, [code, type, value, minOrder, maxUses, expiresAt, new Date().toISOString()]);
+  return getPromoCodes();
+}
+
+async function togglePromoCode(code, active) {
+  await getDb().run('UPDATE promo_codes SET active = ? WHERE code = ?', [active ? 1 : 0, String(code || '').toUpperCase()]);
+  return getPromoCodes();
+}
+
+async function deletePromoCode(code) {
+  await getDb().run('DELETE FROM promo_codes WHERE code = ?', [String(code || '').toUpperCase()]);
+  return getPromoCodes();
+}
+
+// --- PROGRAMME FIDÉLITÉ V2 ---
+async function getUserLoyalty(userId) {
+  const db = getDb();
+  const u = await db.get('SELECT loyalty_points FROM users WHERE id = ?', [userId]);
+  const history = await db.all('SELECT * FROM loyalty_history WHERE user_id = ? ORDER BY created_at DESC LIMIT 30', [userId]);
+  return {
+    points: Number(u?.loyalty_points || 0),
+    pointsPerEuro: v2Catalog.LOYALTY_POINTS_PER_EURO,
+    rewards: v2Catalog.LOYALTY_REWARDS,
+    history: history.map(h => ({ id: h.id, orderId: h.order_id, delta: Number(h.delta), reason: h.reason, createdAt: h.created_at }))
+  };
+}
+
+async function adjustUserLoyaltyPoints(userId, delta, reason = 'Ajustement administrateur', orderId = null, runner = null) {
+  const db = runner || getDb();
+  const d = parseInt(delta, 10) || 0;
+  if (!d) return;
+  const u = await db.get('SELECT loyalty_points FROM users WHERE id = ?', [userId]);
+  const nextPts = Math.max(0, Number(u?.loyalty_points || 0) + d);
+  await db.run('UPDATE users SET loyalty_points = ? WHERE id = ?', [nextPts, userId]);
+  await db.run(`
+    INSERT INTO loyalty_history (id, user_id, order_id, delta, reason, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `, ['loy-' + uuidv4().slice(0, 8), userId, orderId, d, clip(reason, 120), new Date().toISOString()]);
+  return nextPts;
+}
+
+// --- DEVIS PANIER TEMPS RÉEL (100 % SERVEUR ANTI-CHEAT) ---
+async function quoteOrder({ user, items, fulfillmentType = 'delivery', promoCode = '', loyaltyRewardId = '', lat = null, lng = null }) {
+  const db = getDb();
+  const store = await getStore();
+  const resolvedItems = [];
+  for (const reqItem of (Array.isArray(items) ? items : []).slice(0, 40)) {
+    const m = await db.get('SELECT * FROM menu_items WHERE id = ?', [reqItem.id]);
+    if (!m || !m.available) continue;
+    const qty = Math.max(1, Math.min(30, parseInt(reqItem.qty, 10) || 1));
+    const opt = v2Catalog.resolveItemOptions(m, reqItem);
+    resolvedItems.push({ id: m.id, name: m.name, price: opt.unitPrice, qty, isMenu: opt.isMenu, instructions: opt.instructions });
+  }
+  const subtotal = Number(resolvedItems.reduce((s, it) => s + it.price * it.qty, 0).toFixed(2));
+  const usePickup = fulfillmentType === 'pickup' && store.clickAndCollectEnabled !== false;
+  const delQuote = v2Catalog.computeDeliveryQuote({
+    fulfillmentType: usePickup ? 'pickup' : 'delivery',
+    lat: lat ?? user?.lat ?? null,
+    lng: lng ?? user?.lng ?? null,
+    store
+  });
+  let deliveryFee = delQuote.fee;
+
+  const promo = await validatePromoCode(promoCode, subtotal, deliveryFee);
+  let promoDiscount = 0;
+  if (promo.valid) {
+    if (promo.freeDelivery) { promoDiscount = deliveryFee; deliveryFee = 0; }
+    else promoDiscount = promo.discount;
+  }
+
+  let loyaltyDiscount = 0;
+  let loyaltyPointsSpent = 0;
+  let loyaltyMessage = '';
+  if (loyaltyRewardId && user && store.loyaltyEnabled !== false) {
+    const rew = v2Catalog.LOYALTY_REWARDS.find(r => r.id === loyaltyRewardId);
+    const uRow = await db.get('SELECT loyalty_points FROM users WHERE id = ?', [user.id]);
+    const availPts = Number(uRow?.loyalty_points || 0);
+    if (rew && availPts >= rew.pointsCost) {
+      loyaltyPointsSpent = rew.pointsCost;
+      if (rew.type === 'free_delivery') {
+        loyaltyDiscount = deliveryFee;
+        deliveryFee = 0;
+      } else {
+        loyaltyDiscount = Number(Math.min(Math.max(0, subtotal - (promo.freeDelivery ? 0 : promoDiscount)), rew.value).toFixed(2));
+      }
+      loyaltyMessage = `${rew.name} (-${rew.pointsCost} pts)`;
+    }
+  }
+
+  const productAfterDiscount = Math.max(0, subtotal - (promo.freeDelivery ? 0 : promoDiscount) - (loyaltyRewardId === 'rew_free_del' ? 0 : loyaltyDiscount));
+  const total = Number((productAfterDiscount + deliveryFee).toFixed(2));
+  const pointsToEarn = store.loyaltyEnabled !== false ? Math.floor(total * v2Catalog.LOYALTY_POINTS_PER_EURO) : 0;
+
+  return {
+    items: resolvedItems,
+    subtotal,
+    deliveryFee,
+    originalDeliveryFee: delQuote.fee,
+    fulfillmentType: delQuote.fulfillmentType,
+    deliveryZoneName: delQuote.zoneName,
+    distanceKm: delQuote.distanceKm,
+    outOfZone: delQuote.outOfZone,
+    promoCode: promo.valid ? promo.code : null,
+    promoValid: promo.valid,
+    promoMessage: promo.message,
+    promoDiscount,
+    loyaltyRewardId: loyaltyPointsSpent > 0 ? loyaltyRewardId : null,
+    loyaltyPointsSpent,
+    loyaltyDiscount,
+    loyaltyMessage,
+    total,
+    pointsToEarn
+  };
+}
+
+// --- COMMANDES V2 ---
 async function mapOrder(row, includeMessages = true) {
   if (!row) return null;
   const msgs = includeMessages
@@ -857,6 +1089,14 @@ async function mapOrder(row, includeMessages = true) {
     items: JSON.parse(row.items_json || '[]'),
     generalNotes: row.general_notes || '',
     scheduledFor: row.scheduled_for,
+    fulfillmentType: row.fulfillment_type || 'delivery',
+    deliveryZoneName: row.delivery_zone_name || '',
+    promoCode: row.promo_code || null,
+    promoDiscount: Number(row.promo_discount || 0),
+    loyaltyRewardId: row.loyalty_reward_id || null,
+    loyaltyPointsSpent: Number(row.loyalty_points_spent || 0),
+    loyaltyPointsEarned: Number(row.loyalty_points_earned || 0),
+    loyaltyDiscount: Number(row.loyalty_discount || 0),
     subtotal: Number(row.subtotal), deliveryFee: Number(row.delivery_fee), total: Number(row.total),
     paymentMethod: row.payment_method, paymentStatus: row.payment_status,
     stripeSessionId: row.stripe_session_id, status: row.status,
@@ -868,7 +1108,11 @@ async function mapOrder(row, includeMessages = true) {
   };
 }
 
-async function createOrder({ user, items, generalNotes, scheduledFor, paymentMethod, paymentStatus, stripeSessionId, clientLat, clientLng }) {
+async function createOrder({
+  user, items, generalNotes, scheduledFor, fulfillmentType = 'delivery',
+  promoCode = '', loyaltyRewardId = '',
+  paymentMethod, paymentStatus, stripeSessionId, clientLat, clientLng
+}) {
   if (!Array.isArray(items) || items.length === 0) throw new Error('Votre panier est vide.');
 
   const id = await getDb().transaction(async (tx) => {
@@ -879,15 +1123,56 @@ async function createOrder({ user, items, generalNotes, scheduledFor, paymentMet
       if (!m) throw new Error('Article introuvable.');
       if (!m.available) throw new Error(`"${m.name}" est actuellement en rupture de stock.`);
       const qty = Math.max(1, Math.min(30, parseInt(reqItem.qty, 10) || 1));
+      const opt = v2Catalog.resolveItemOptions(m, reqItem);
       verifiedItems.push({
-        id: m.id, name: m.name, price: Number(m.price), qty,
-        instructions: clip(reqItem.instructions, 200)
+        id: m.id, name: m.name, price: opt.unitPrice, qty,
+        isMenu: opt.isMenu, instructions: opt.instructions
       });
     }
 
     const subtotal = Number(verifiedItems.reduce((s, it) => s + it.price * it.qty, 0).toFixed(2));
-    const deliveryFee = Number(store.deliveryFee) || 0;
-    const total = Number((subtotal + deliveryFee).toFixed(2));
+    const usePickup = fulfillmentType === 'pickup' && store.clickAndCollectEnabled !== false;
+    const delQuote = v2Catalog.computeDeliveryQuote({
+      fulfillmentType: usePickup ? 'pickup' : 'delivery',
+      lat: clientLat ?? user.lat ?? null,
+      lng: clientLng ?? user.lng ?? null,
+      store
+    });
+    if (delQuote.outOfZone) {
+      throw new Error(`Adresse hors zone de livraison (${delQuote.distanceKm} km — max ${delQuote.maxKm} km). Choisissez le Click & Collect sur place !`);
+    }
+
+    let deliveryFee = delQuote.fee;
+    let appliedPromoCode = null;
+    let promoDiscount = 0;
+    const promo = await validatePromoCode(promoCode, subtotal, deliveryFee, tx);
+    if (promo.valid) {
+      appliedPromoCode = promo.code;
+      if (promo.freeDelivery) { promoDiscount = deliveryFee; deliveryFee = 0; }
+      else promoDiscount = promo.discount;
+      await tx.run('UPDATE promo_codes SET uses_count = uses_count + 1 WHERE code = ?', [promo.code]);
+    }
+
+    let appliedRewardId = null;
+    let loyaltyPointsSpent = 0;
+    let loyaltyDiscount = 0;
+    if (loyaltyRewardId && store.loyaltyEnabled !== false) {
+      const rew = v2Catalog.LOYALTY_REWARDS.find(r => r.id === loyaltyRewardId);
+      const uRow = await tx.get('SELECT loyalty_points FROM users WHERE id = ?', [user.id]);
+      if (rew && Number(uRow?.loyalty_points || 0) >= rew.pointsCost) {
+        appliedRewardId = rew.id;
+        loyaltyPointsSpent = rew.pointsCost;
+        if (rew.type === 'free_delivery') {
+          loyaltyDiscount = deliveryFee;
+          deliveryFee = 0;
+        } else {
+          loyaltyDiscount = Number(Math.min(Math.max(0, subtotal - (promo.freeDelivery ? 0 : promoDiscount)), rew.value).toFixed(2));
+        }
+      }
+    }
+
+    const productAfterDiscount = Math.max(0, subtotal - (promo.freeDelivery ? 0 : promoDiscount) - (appliedRewardId === 'rew_free_del' ? 0 : loyaltyDiscount));
+    const total = Number((productAfterDiscount + deliveryFee).toFixed(2));
 
     const nextCounter = (store.orderCounter || 100) + 1;
     store.orderCounter = nextCounter;
@@ -907,26 +1192,45 @@ async function createOrder({ user, items, generalNotes, scheduledFor, paymentMet
     const isConfirmedForKitchen = ['PAID', 'CASH_ON_DELIVERY'].includes(paymentStatus || 'PAID');
     const initialStatus = !isConfirmedForKitchen ? 'PENDING_PAYMENT' : (isFutureScheduled ? 'SCHEDULED' : 'PREPARING');
     const nowIso = new Date().toISOString();
+    const pointsEarned = (isConfirmedForKitchen && store.loyaltyEnabled !== false)
+      ? Math.floor(total * v2Catalog.LOYALTY_POINTS_PER_EURO)
+      : 0;
 
     await tx.run(`
       INSERT INTO orders (
         id, order_number, ticket_qr_token, client_qr_token, user_id,
         customer_name, customer_phone, address, address_details, client_lat, client_lng,
         restaurant_name, restaurant_phone, items_json, general_notes, scheduled_for,
-        subtotal, delivery_fee, total, payment_method, payment_status, stripe_session_id,
+        subtotal, delivery_fee, total,
+        fulfillment_type, delivery_zone_name, promo_code, promo_discount,
+        loyalty_reward_id, loyalty_points_spent, loyalty_points_earned, loyalty_discount,
+        payment_method, payment_status, stripe_session_id,
         status, accepted_at, due_at, is_late, printed, driver_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '{}', ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '{}', ?)
     `, [
       newId, orderNumber, uuidv4(), uuidv4(), user.id,
-      user.fullName, user.phone, user.address, user.addressDetails || '',
-      clientLat ?? user.lat ?? null, clientLng ?? user.lng ?? null,
+      user.fullName, user.phone,
+      usePickup ? 'Click & Collect — Retrait au comptoir (Original’s Metz)' : user.address,
+      usePickup ? '' : (user.addressDetails || ''),
+      usePickup ? store.lat : (clientLat ?? user.lat ?? null),
+      usePickup ? store.lng : (clientLng ?? user.lng ?? null),
       store.restaurantName, store.phone, JSON.stringify(verifiedItems),
       clip(generalNotes, 250), scheduledFor || null,
-      subtotal, deliveryFee, total, paymentMethod || 'apple_pay',
-      paymentStatus || 'PAID', stripeSessionId || null,
+      subtotal, deliveryFee, total,
+      delQuote.fulfillmentType, delQuote.zoneName, appliedPromoCode, promoDiscount,
+      appliedRewardId, loyaltyPointsSpent, pointsEarned, loyaltyDiscount,
+      paymentMethod || 'apple_pay', paymentStatus || 'PAID', stripeSessionId || null,
       initialStatus, isConfirmedForKitchen ? nowIso : null,
       new Date(targetDue).toISOString(), nowIso
     ]);
+
+    if (loyaltyPointsSpent > 0) {
+      await adjustUserLoyaltyPoints(user.id, -loyaltyPointsSpent, `Récompense utilisée sur ${orderNumber}`, newId, tx);
+    }
+    if (pointsEarned > 0) {
+      await adjustUserLoyaltyPoints(user.id, pointsEarned, `Points gagnés sur ${orderNumber}`, newId, tx);
+    }
+
     return newId;
   });
 
@@ -939,7 +1243,17 @@ async function markOrderPaidAtomic(orderId, targetStatus) {
     UPDATE orders SET payment_status = 'PAID', status = ?, accepted_at = ?
     WHERE id = ? AND payment_status != 'PAID'
   `, [targetStatus, nowIso, orderId]);
-  return res.changes > 0 ? getOrderById(orderId) : null;
+  if (res.changes === 0) return null;
+  const ord = await getOrderById(orderId);
+  const store = await getStore();
+  if (ord && ord.loyaltyPointsEarned === 0 && store.loyaltyEnabled !== false) {
+    const pts = Math.floor(ord.total * v2Catalog.LOYALTY_POINTS_PER_EURO);
+    if (pts > 0) {
+      await getDb().run('UPDATE orders SET loyalty_points_earned = ? WHERE id = ?', [pts, ord.id]);
+      await adjustUserLoyaltyPoints(ord.userId, pts, `Points gagnés sur ${ord.orderNumber}`, ord.id);
+    }
+  }
+  return getOrderById(orderId);
 }
 
 async function updateOrderFields(id, patch) {
@@ -1001,7 +1315,7 @@ async function getActiveKitchenAndScheduledOrders() {
   return Promise.all(rows.map(r => mapOrder(r, false)));
 }
 async function getDriverActiveOrders() {
-  const rows = await getDb().all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND status IN ('PREPARING', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY') ORDER BY created_at DESC LIMIT 50");
+  const rows = await getDb().all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND COALESCE(fulfillment_type, 'delivery') = 'delivery' AND status IN ('PREPARING', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY') ORDER BY created_at DESC LIMIT 50");
   return Promise.all(rows.map(r => mapOrder(r, false)));
 }
 
@@ -1020,6 +1334,88 @@ async function getTodayStats() {
   };
 }
 
+// --- STATISTIQUES AVANCÉES & EXPORT COMPTABILITÉ V2 ---
+async function getOrdersForExport(days = 30) {
+  const db = getDb();
+  const d = parseInt(days, 10);
+  let rows;
+  if (d > 0) {
+    const since = new Date(Date.now() - d * 24 * 60 * 60 * 1000).toISOString();
+    rows = await db.all(
+      "SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND created_at >= ? ORDER BY created_at DESC",
+      [since]
+    );
+  } else {
+    rows = await db.all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') ORDER BY created_at DESC LIMIT 2000");
+  }
+  return Promise.all(rows.map(r => mapOrder(r, false)));
+}
+
+async function getAdvancedAnalytics(days = 30) {
+  const orders = await getOrdersForExport(days);
+  let totalRevenue = 0;
+  let totalDiscounts = 0;
+  let totalDeliveryFees = 0;
+  let deliveryCount = 0;
+  let pickupCount = 0;
+  let cashCount = 0;
+  let cashRevenue = 0;
+  let onlineCount = 0;
+  let onlineRevenue = 0;
+
+  const dailyMap = new Map();
+  const prodMap = new Map();
+
+  for (const o of orders) {
+    totalRevenue += o.total;
+    totalDiscounts += (o.promoDiscount || 0) + (o.loyaltyDiscount || 0);
+    totalDeliveryFees += (o.deliveryFee || 0);
+    if (o.fulfillmentType === 'pickup') pickupCount++;
+    else deliveryCount++;
+
+    if (o.paymentStatus === 'CASH_ON_DELIVERY' || String(o.paymentMethod).toLowerCase().includes('esp')) {
+      cashCount++; cashRevenue += o.total;
+    } else {
+      onlineCount++; onlineRevenue += o.total;
+    }
+
+    const dayKey = String(o.createdAt || '').slice(0, 10);
+    if (dayKey) {
+      const prev = dailyMap.get(dayKey) || { date: dayKey, orders: 0, revenue: 0 };
+      prev.orders += 1;
+      prev.revenue = Number((prev.revenue + o.total).toFixed(2));
+      dailyMap.set(dayKey, prev);
+    }
+
+    for (const it of (o.items || [])) {
+      const p = prodMap.get(it.name) || { name: it.name, qty: 0, revenue: 0 };
+      p.qty += Number(it.qty || 1);
+      p.revenue = Number((p.revenue + Number(it.price || 0) * Number(it.qty || 1)).toFixed(2));
+      prodMap.set(it.name, p);
+    }
+  }
+
+  const daily = [...dailyMap.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(-14);
+  const topProducts = [...prodMap.values()].sort((a, b) => b.qty - a.qty).slice(0, 10);
+
+  return {
+    days: parseInt(days, 10) || 0,
+    ordersCount: orders.length,
+    totalRevenue: Number(totalRevenue.toFixed(2)),
+    avgBasket: orders.length ? Number((totalRevenue / orders.length).toFixed(2)) : 0,
+    totalDiscounts: Number(totalDiscounts.toFixed(2)),
+    totalDeliveryFees: Number(totalDeliveryFees.toFixed(2)),
+    deliveryCount,
+    pickupCount,
+    cashCount,
+    cashRevenue: Number(cashRevenue.toFixed(2)),
+    onlineCount,
+    onlineRevenue: Number(onlineRevenue.toFixed(2)),
+    daily,
+    topProducts
+  };
+}
+
 module.exports = {
   init, getDb, getDbMode, saveMediaAsset, getMediaAsset,
   getStore, getPublicStore, getSafeAdminStore, updateStore,
@@ -1028,8 +1424,10 @@ module.exports = {
   getMenuWithRatings, toggleMenuItemAvailability, upsertMenuItem, updateMenuItem, deleteMenuItem,
   getReviews, addReview, deleteReview, getPolls, votePoll, createPoll, deletePoll,
   addAdminNotification, getAdminNotifications, getUnreadNotificationCount, markAdminNotificationsRead,
+  getPromoCodes, validatePromoCode, upsertPromoCode, togglePromoCode, deletePromoCode,
+  getUserLoyalty, adjustUserLoyaltyPoints, quoteOrder,
   createOrder, markOrderPaidAtomic, updateOrderFields, addOrderMessage,
   getOrderById, getOrderByTicketToken, getOrderByClientToken, getOrderByStripeSession,
   getUserOrders, getRecentPaidOrders, getActiveKitchenAndScheduledOrders, getDriverActiveOrders,
-  getTodayStats
+  getTodayStats, getOrdersForExport, getAdvancedAnalytics
 };

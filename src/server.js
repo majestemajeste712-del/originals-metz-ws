@@ -8,9 +8,10 @@ const realtime = require('./realtime');
 const printer = require('./printer');
 const security = require('./security');
 const notifier = require('./notifier');
+const v2Catalog = require('./v2Catalog');
 
 const app = express();
-const DEFAULT_PORT = Number(process.env.PORT) || 3100;
+const DEFAULT_PORT = Number(process.env.PORT) || 3200;
 const UPLOADS_DIR = path.join(__dirname, '..', 'public', 'uploads');
 try { if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true }); } catch {}
 
@@ -234,22 +235,46 @@ app.get('/api/geo/reverse', async (req, res) => {
   res.json({ address: address || `${lat.toFixed(5)}, ${lng.toFixed(5)}`, lat, lng });
 });
 
-// --- BOOTSTRAP UNIFIÉ ---
+// --- BOOTSTRAP UNIFIÉ V2 ---
 app.get('/api/bootstrap', async (req, res) => {
   try {
     const user = await db.getUserByToken(getAuthToken(req));
     const isAdmin = user?.role === 'admin';
-    const [store, menu, polls, reviews, myOrders] = await Promise.all([
+    const [store, menu, polls, reviews, myOrders, loyalty] = await Promise.all([
       db.getPublicStore(),
       db.getMenuWithRatings(isAdmin),
       db.getPolls(user?.id || null, isAdmin),
       isAdmin ? db.getReviews(null) : Promise.resolve([]),
-      user ? db.getUserOrders(user.id) : Promise.resolve([])
+      user ? db.getUserOrders(user.id) : Promise.resolve([]),
+      user ? db.getUserLoyalty(user.id) : Promise.resolve(null)
     ]);
-    res.json({ store, menu, polls, reviews, user, myOrders });
+    res.json({ store, menu, polls, reviews, user, myOrders, loyalty, v2Catalog: v2Catalog.getPublicV2Catalog() });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+// --- DEVIS PANIER EN DIRECT V2 (Menus, Extras, Zones Metz, Promos, Fidélité) ---
+app.post('/api/quote', async (req, res) => {
+  try {
+    const user = await db.getUserByToken(getAuthToken(req));
+    const quote = await db.quoteOrder({
+      user,
+      items: req.body.items || [],
+      fulfillmentType: req.body.fulfillmentType || 'delivery',
+      promoCode: req.body.promoCode || '',
+      loyaltyRewardId: req.body.loyaltyRewardId || '',
+      lat: req.body.lat ?? null,
+      lng: req.body.lng ?? null
+    });
+    res.json(quote);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/loyalty/me', requireAuth, async (req, res) => {
+  res.json(await db.getUserLoyalty(req.user.id));
 });
 
 // --- AUTHENTIFICATION ---
@@ -342,10 +367,10 @@ app.post('/api/polls/:id/vote', requireAuth, requirePerm('canReview'), async (re
   } catch (err) { res.status(400).json({ error: err.message }); }
 });
 
-// --- PAIEMENT & COMMANDE (ANTI-CHEAT + REVOLUT + STRIPE) ---
+// --- PAIEMENT & COMMANDE V2 (Menus, Extras, Click & Collect, Zones Metz, Promos, Fidélité, Espèces, Revolut, Stripe) ---
 app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.inspectCheckoutAntiCheat, async (req, res) => {
   try {
-    const { items, generalNotes, scheduledFor, paymentMethod } = req.body;
+    const { items, generalNotes, scheduledFor, paymentMethod, fulfillmentType = 'delivery', promoCode = '', loyaltyRewardId = '' } = req.body;
     const store = await db.getStore();
     const baseUrl = await getBaseUrl(req);
 
@@ -361,7 +386,7 @@ app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.
 
     let clientLat = req.user.lat;
     let clientLng = req.user.lng;
-    if ((clientLat == null || clientLng == null) && req.user.address) {
+    if (fulfillmentType !== 'pickup' && (clientLat == null || clientLng == null) && req.user.address) {
       const geo = await geocodeAddress(req.user.address);
       if (geo) {
         clientLat = geo.lat; clientLng = geo.lng;
@@ -369,32 +394,31 @@ app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.
       }
     }
 
+    const commonOpts = {
+      user: req.user, items, generalNotes, scheduledFor,
+      fulfillmentType, promoCode, loyaltyRewardId, clientLat, clientLng
+    };
+
     const provider = store.paymentProvider || (store.stripeSecretKey ? 'stripe' : 'test');
 
-    // MODE ESPÈCES (à la livraison — toujours disponible si autorisé par la boutique)
+    // MODE ESPÈCES (à la livraison ou au comptoir Click & Collect)
     if (paymentMethod === 'cash') {
       if (store.allowCashPayment === false) {
         return res.status(400).json({ error: 'Le paiement en espèces est temporairement désactivé.' });
       }
       const changeNote = req.body.cashChangeFor ? ` [Monnaie à prévoir sur ${String(req.body.cashChangeFor).slice(0, 20)}]` : '';
       const order = await db.createOrder({
-        user: req.user, items,
+        ...commonOpts,
         generalNotes: (generalNotes ? String(generalNotes).trim() : '') + changeNote,
-        scheduledFor,
-        paymentMethod: 'espèces à la livraison',
-        paymentStatus: 'CASH_ON_DELIVERY',
-        clientLat, clientLng
+        paymentMethod: fulfillmentType === 'pickup' ? 'espèces au comptoir' : 'espèces à la livraison',
+        paymentStatus: 'CASH_ON_DELIVERY'
       });
       const result = await dispatchOrderToKitchen(order, baseUrl);
-      return res.status(201).json(result);
+      return res.status(201).json({ ...result, loyalty: await db.getUserLoyalty(req.user.id) });
     }
 
     if (provider === 'revolut_merchant' && store.revolutSecretKey) {
-      const pendingOrder = await db.createOrder({
-        user: req.user, items, generalNotes, scheduledFor,
-        paymentMethod: 'revolut_checkout', paymentStatus: 'PENDING',
-        clientLat, clientLng
-      });
+      const pendingOrder = await db.createOrder({ ...commonOpts, paymentMethod: 'revolut_checkout', paymentStatus: 'PENDING' });
       const revApiBase = store.revolutSandbox ? 'https://sandbox-merchant.revolut.com' : 'https://merchant.revolut.com';
       const revRes = await fetch(`${revApiBase}/api/orders`, {
         method: 'POST',
@@ -422,10 +446,9 @@ app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.
 
     if (provider === 'revolut_me' && (store.revolutMeTag || store.revolutIban)) {
       const revOrder = await db.createOrder({
-        user: req.user, items, generalNotes, scheduledFor,
+        ...commonOpts,
         paymentMethod: store.revolutMeTag ? 'revolut.me' : 'virement revolut',
-        paymentStatus: 'AWAITING_REVOLUT',
-        clientLat, clientLng
+        paymentStatus: 'AWAITING_REVOLUT'
       });
       const cents = Math.round(revOrder.total * 100);
       const revolutPayUrl = store.revolutMeTag
@@ -447,41 +470,26 @@ app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.
       });
       notifier.notifyNewOrder(revOrder, store, baseUrl).catch(() => {});
       return res.status(201).json({
-        order: enriched,
-        revolutPayUrl,
+        order: enriched, revolutPayUrl,
         revolutIban: store.revolutIban || null,
-        revolutAccountName: store.revolutAccountName || store.restaurantName
+        revolutAccountName: store.revolutAccountName || store.restaurantName,
+        loyalty: await db.getUserLoyalty(req.user.id)
       });
     }
 
     if (provider === 'stripe' && store.stripeSecretKey && store.stripeSecretKey.startsWith('sk_')) {
-      const pendingOrder = await db.createOrder({
-        user: req.user, items, generalNotes, scheduledFor,
-        paymentMethod: paymentMethod || 'stripe', paymentStatus: 'PENDING',
-        clientLat, clientLng
-      });
-
+      const pendingOrder = await db.createOrder({ ...commonOpts, paymentMethod: paymentMethod || 'stripe', paymentStatus: 'PENDING' });
       const params = new URLSearchParams();
       params.append('mode', 'payment');
       params.append('success_url', `${baseUrl}/api/stripe/success?session_id={CHECKOUT_SESSION_ID}&order_id=${pendingOrder.id}`);
       params.append('cancel_url', `${baseUrl}/?payment=cancelled`);
       params.append('metadata[orderId]', pendingOrder.id);
       params.append('metadata[orderNumber]', pendingOrder.orderNumber);
-
-      pendingOrder.items.forEach((it, idx) => {
-        params.append(`line_items[${idx}][price_data][currency]`, 'eur');
-        params.append(`line_items[${idx}][price_data][product_data][name]`, it.name);
-        params.append(`line_items[${idx}][price_data][product_data][description]`, it.instructions || 'Original’s');
-        params.append(`line_items[${idx}][price_data][unit_amount]`, String(Math.round(it.price * 100)));
-        params.append(`line_items[${idx}][quantity]`, String(it.qty));
-      });
-      if (pendingOrder.deliveryFee > 0) {
-        const idx = pendingOrder.items.length;
-        params.append(`line_items[${idx}][price_data][currency]`, 'eur');
-        params.append(`line_items[${idx}][price_data][product_data][name]`, 'Frais de livraison WS');
-        params.append(`line_items[${idx}][price_data][unit_amount]`, String(Math.round(pendingOrder.deliveryFee * 100)));
-        params.append(`line_items[${idx}][quantity]`, '1');
-      }
+      params.append('line_items[0][price_data][currency]', 'eur');
+      params.append('line_items[0][price_data][product_data][name]', `Commande ${pendingOrder.orderNumber} — ${store.restaurantName}`);
+      params.append('line_items[0][price_data][product_data][description]', pendingOrder.items.map(i => `${i.qty}x ${i.name}`).join(', ').slice(0, 240));
+      params.append('line_items[0][price_data][unit_amount]', String(Math.round(pendingOrder.total * 100)));
+      params.append('line_items[0][quantity]', '1');
 
       const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
         method: 'POST',
@@ -491,18 +499,17 @@ app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.
       });
       const stripeData = await stripeRes.json();
       if (!stripeRes.ok) return res.status(400).json({ error: stripeData.error?.message || 'Erreur Stripe.' });
-
       await db.updateOrderFields(pendingOrder.id, { stripeSessionId: stripeData.id });
       return res.json({ checkoutUrl: stripeData.url, orderId: pendingOrder.id });
     }
 
     const order = await db.createOrder({
-      user: req.user, items, generalNotes, scheduledFor,
+      ...commonOpts,
       paymentMethod: (paymentMethod || 'apple_pay') + ' (test 0€)',
-      paymentStatus: 'PAID', clientLat, clientLng
+      paymentStatus: 'PAID'
     });
     const result = await dispatchOrderToKitchen(order, baseUrl);
-    res.status(201).json(result);
+    res.status(201).json({ ...result, loyalty: await db.getUserLoyalty(req.user.id) });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -676,10 +683,10 @@ app.post('/api/driver/complete/:clientQrToken', requireRole('driver', 'admin'), 
   res.json({ order: enriched });
 });
 
-// --- ESPACE ADMINSHOP ---
+// --- ESPACE ADMINSHOP V2 ---
 app.get('/api/admin/state', requireRole('admin'), async (req, res) => {
   try {
-    const [store, menu, orders, users, polls, reviews, notifications, unreadNotifications, stats] = await Promise.all([
+    const [store, menu, orders, users, polls, reviews, notifications, unreadNotifications, stats, promos, analytics] = await Promise.all([
       db.getSafeAdminStore(),
       db.getMenuWithRatings(true),
       db.getRecentPaidOrders(100),
@@ -688,12 +695,72 @@ app.get('/api/admin/state', requireRole('admin'), async (req, res) => {
       db.getReviews(null),
       db.getAdminNotifications(60),
       db.getUnreadNotificationCount(),
-      db.getTodayStats()
+      db.getTodayStats(),
+      db.getPromoCodes(),
+      db.getAdvancedAnalytics(30)
     ]);
-    res.json({ store, menu, orders, users, polls, reviews, notifications, unreadNotifications, stats, security: security.getSecurityReport() });
+    res.json({ store, menu, orders, users, polls, reviews, notifications, unreadNotifications, stats, promos, analytics, security: security.getSecurityReport() });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+// Codes Promo Admin
+app.get('/api/admin/promos', requireRole('admin'), async (req, res) => {
+  res.json({ promos: await db.getPromoCodes() });
+});
+app.post('/api/admin/promos', requirePerm('canManageStore'), async (req, res) => {
+  try {
+    res.status(201).json({ promos: await db.upsertPromoCode(req.body) });
+  } catch (err) { res.status(400).json({ error: err.message }); }
+});
+app.patch('/api/admin/promos/:code', requirePerm('canManageStore'), async (req, res) => {
+  res.json({ promos: await db.togglePromoCode(req.params.code, req.body.active) });
+});
+app.delete('/api/admin/promos/:code', requirePerm('canManageStore'), async (req, res) => {
+  res.json({ promos: await db.deletePromoCode(req.params.code) });
+});
+
+// Fidélité Admin (offrir/ajuster des points)
+app.post('/api/admin/users/:id/loyalty', requirePerm('canManageUsers'), async (req, res) => {
+  try {
+    const pts = await db.adjustUserLoyaltyPoints(req.params.id, req.body.delta, req.body.reason || 'Bonus offert par Original’s');
+    const users = await db.getAllUsersWithStats();
+    res.json({ loyaltyPoints: pts, users });
+  } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
+// Statistiques avancées & Export Comptabilité CSV (Excel FR)
+app.get('/api/admin/analytics', requireRole('admin'), async (req, res) => {
+  res.json(await db.getAdvancedAnalytics(req.query.days ?? 30));
+});
+
+app.get('/api/admin/export/orders.csv', requireRole('admin'), async (req, res) => {
+  const days = req.query.days ?? 30;
+  const orders = await db.getOrdersForExport(days);
+  const csvEsc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const header = ['Date', 'N° Commande', 'Client', 'Téléphone', 'Type', 'Zone / Adresse', 'Articles', 'Paiement', 'Statut', 'Sous-total (€)', 'Remise Promo (€)', 'Remise Fidélité (€)', 'Livraison (€)', 'Total TTC (€)'].join(';');
+  const lines = orders.map(o => [
+    new Date(o.createdAt).toLocaleString('fr-FR'),
+    o.orderNumber,
+    o.customerName,
+    o.customerPhone,
+    o.fulfillmentType === 'pickup' ? 'Click & Collect' : 'Livraison',
+    o.fulfillmentType === 'pickup' ? 'Sur place' : (o.deliveryZoneName || o.address),
+    (o.items || []).map(i => `${i.qty}x ${i.name}`).join(' + '),
+    o.paymentMethod,
+    o.status,
+    o.subtotal.toFixed(2).replace('.', ','),
+    (o.promoDiscount || 0).toFixed(2).replace('.', ','),
+    (o.loyaltyDiscount || 0).toFixed(2).replace('.', ','),
+    o.deliveryFee.toFixed(2).replace('.', ','),
+    o.total.toFixed(2).replace('.', ',')
+  ].map(csvEsc).join(';'));
+
+  const bom = '\uFEFF';
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="originals-compta-${days}j.csv"`);
+  res.send(bom + [header, ...lines].join('\r\n'));
 });
 
 app.get('/api/admin/users', requirePerm('canManageUsers'), async (req, res) => {
@@ -915,7 +982,7 @@ app.get('/ticket/:id', requireRole('admin', 'driver'), async (req, res) => {
     @media print { body { background:#fff; padding:0; } .ticket { box-shadow:none; width:100%; } .no-print { display:none; } }
   </style></head><body><div class="ticket">
     <div class="ws-head"><div class="ws-logo">WS</div><div class="ws-sub">TICKET CUISINE • ${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'À ENCAISSER EN ESPÈCES' : 'COMMANDE PAYÉE'}</div></div>
-    <div class="order-box"><div class="order-num">${escapeHtml(order.orderNumber)}</div><div><strong>${escapeHtml(order.restaurantName)}</strong></div></div>
+    <div class="order-box"><div class="order-num">${escapeHtml(order.orderNumber)}</div><div><strong>${escapeHtml(order.restaurantName)}</strong></div>${order.fulfillmentType === 'pickup' ? '<div style="margin-top:6px;background:#000;color:#fff;padding:4px;font-weight:900;font-size:13px;">CLICK &amp; COLLECT — SUR PLACE</div>' : ''}</div>
     ${order.scheduledFor ? `<div class="sched">PLANIFIÉE : ${escapeHtml(new Date(order.scheduledFor).toLocaleString('fr-FR'))}</div>` : ''}
     <div class="meta">
       <div><strong>Date :</strong> ${escapeHtml(new Date(order.createdAt).toLocaleString('fr-FR'))}</div>

@@ -39,8 +39,13 @@ let menu = [];
 let polls = [];
 let reviews = [];
 let myOrders = [];
+let loyalty = null;
+let v2Catalog = { menuUpgradePrice: 3.5, menuSides: [], menuDrinks: [], paidExtras: [], loyaltyPointsPerEuro: 10, loyaltyRewards: [] };
+let fulfillmentType = 'delivery'; // 'delivery' | 'pickup'
+let selectedLoyaltyRewardId = '';
+let currentQuote = null;
 let cart = [];
-try { cart = JSON.parse(safeStorage.get('ws_cart_v2') || '[]'); } catch { cart = []; }
+try { cart = JSON.parse(safeStorage.get('ws_cart_v2_2') || '[]'); } catch { cart = []; }
 let activeCat = 'Tout';
 let activeWorkspace = 'auto'; // 'auto' | 'client' | 'admin' | 'driver'
 
@@ -49,6 +54,8 @@ let adminStore = null;
 let adminOrders = [];
 let adminUsers = [];
 let adminPolls = [];
+let adminPromos = [];
+let adminAnalytics = null;
 let adminNotifications = [];
 let unreadNotifications = 0;
 let editingProductId = null;
@@ -85,6 +92,8 @@ let html5Qr = null;
 // Modals state
 let pmItem = null;
 let pmQty = 1;
+let pmIsMenu = false;
+let pmExtras = new Set();
 let pmIngs = new Set();
 let pmSauces = new Set();
 let itemRatingVal = 5;
@@ -624,9 +633,21 @@ async function bootstrap() {
   reviews = data.reviews || [];
   user = data.user;
   myOrders = data.myOrders || [];
+  loyalty = data.loyalty || null;
+  if (data.v2Catalog) v2Catalog = data.v2Catalog;
+  updateLoyaltyBadges();
   renderNavbar();
   connectPublicSSE();
   await routeByRoleAndUrl();
+}
+
+function updateLoyaltyBadges() {
+  const pts = loyalty?.points ?? user?.loyaltyPoints ?? 0;
+  const b = document.getElementById('bnavPtsBadge');
+  if (b) {
+    b.textContent = pts;
+    b.style.display = (user && pts > 0) ? 'inline-block' : 'none';
+  }
 }
 
 function getEffectiveWorkspace() {
@@ -670,10 +691,136 @@ function renderNavbar() {
 }
 
 function hideAllViews() {
-  ['viewClient', 'viewOrderTrack', 'viewAdmin', 'viewDriver'].forEach(id => {
-    document.getElementById(id).style.display = 'none';
+  ['viewClient', 'viewLoyalty', 'viewMyOrders', 'viewOrderTrack', 'viewAdmin', 'viewDriver'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = 'none';
   });
   document.getElementById('cartFloat').classList.remove('show');
+  const bn = document.getElementById('bottomNav');
+  if (bn) bn.style.display = 'none';
+}
+
+function showBottomNav(activeKey = 'menu') {
+  const bn = document.getElementById('bottomNav');
+  if (bn) bn.style.display = 'flex';
+  ['menu', 'loyalty', 'orders', 'account'].forEach(k => {
+    document.getElementById('bnav-' + k)?.classList.toggle('active', k === activeKey);
+  });
+}
+
+function openClientSubTab(tab) {
+  if (tab === 'menu') {
+    showClientStorefront();
+    return;
+  }
+  if (tab === 'loyalty') {
+    hideAllViews();
+    document.getElementById('viewLoyalty').style.display = 'block';
+    showBottomNav('loyalty');
+    renderLoyaltyView();
+    return;
+  }
+  if (tab === 'orders') {
+    if (!user) { openAuthModal('login'); showToast('Connectez-vous pour voir vos commandes.'); return; }
+    hideAllViews();
+    document.getElementById('viewMyOrders').style.display = 'block';
+    showBottomNav('orders');
+    renderMyOrdersPage();
+  }
+}
+
+function setFulfillmentType(type) {
+  if (type === 'pickup' && store?.clickAndCollectEnabled === false) {
+    showToast('Le Click & Collect est temporairement désactivé.');
+    return;
+  }
+  fulfillmentType = type === 'pickup' ? 'pickup' : 'delivery';
+  ['ffDeliveryBtn', 'coDelivBtn'].forEach(id => document.getElementById(id)?.classList.toggle('active', fulfillmentType === 'delivery'));
+  ['ffPickupBtn', 'coPickupBtn'].forEach(id => document.getElementById(id)?.classList.toggle('active', fulfillmentType === 'pickup'));
+  renderFulfillmentInfo();
+  renderCartFloat();
+  if (document.getElementById('checkoutModal')?.classList.contains('open')) {
+    refreshCheckoutQuote();
+  }
+}
+
+function renderFulfillmentInfo() {
+  const el = document.getElementById('fulfillInfoText');
+  const pickBtn = document.getElementById('ffPickupBtn');
+  if (pickBtn) pickBtn.style.display = store?.clickAndCollectEnabled === false ? 'none' : 'inline-block';
+  if (!el) return;
+  if (fulfillmentType === 'pickup') {
+    el.innerHTML = '<strong style="color:var(--brand-dark);">Click &amp; Collect : 0,00 € livraison</strong> • Retrait au 55 Av. de Thionville, Metz (~15 min)';
+  } else {
+    const zones = store?.deliveryZones || [];
+    if (zones.length) {
+      el.textContent = 'Zones Metz : ' + zones.map(z => `${euro(z.fee)} (≤${z.maxKm} km)`).join(' • ');
+    } else {
+      el.textContent = `Livraison Metz : ${euro(store?.deliveryFee ?? 5)} • Aucun minimum`;
+    }
+  }
+}
+
+function renderLoyaltyView() {
+  const pts = loyalty?.points ?? user?.loyaltyPoints ?? 0;
+  document.getElementById('loyPointsBig').textContent = pts;
+  const rewards = loyalty?.rewards || v2Catalog.loyaltyRewards || [];
+  const nextRew = rewards.find(r => pts < r.pointsCost) || rewards[rewards.length - 1];
+  const pct = nextRew ? Math.min(100, Math.round((pts / nextRew.pointsCost) * 100)) : 100;
+  document.getElementById('loyProgressFill').style.width = pct + '%';
+  document.getElementById('loyNextHint').textContent = !user
+    ? 'Connectez-vous ou créez un compte pour gagner 10 points par euro commandé.'
+    : (pts < (nextRew?.pointsCost || 1000)
+        ? `Plus que ${(nextRew.pointsCost - pts)} points pour débloquer : ${nextRew.name}`
+        : 'Toutes les récompenses sont débloquées — utilisez-les dans votre panier !');
+
+  document.getElementById('loyRewardsGrid').innerHTML = rewards.map(r => {
+    const ok = Boolean(user && pts >= r.pointsCost);
+    const chosen = selectedLoyaltyRewardId === r.id;
+    return `
+      <div class="reward-card ${ok ? 'unlocked' : ''}">
+        <div>
+          <span class="pill ${ok ? 'pill-open' : 'pill-neutral'}" style="font-size:11px;">${r.pointsCost} pts</span>
+          <div style="font-weight:700;font-size:14.5px;margin-top:8px;">${esc(r.name)}</div>
+        </div>
+        <button class="btn ${chosen ? 'btn-ink' : (ok ? 'btn-brand' : 'btn-soft')} btn-sm" ${ok ? '' : 'disabled'} onclick="pickLoyaltyRewardFromTab('${r.id}')">
+          ${chosen ? 'Sélectionnée au panier' : (ok ? 'Utiliser au panier' : `Manque ${Math.max(0, r.pointsCost - pts)} pts`)}
+        </button>
+      </div>`;
+  }).join('');
+
+  const hist = loyalty?.history || [];
+  document.getElementById('loyHistoryList').innerHTML = hist.length
+    ? hist.map(h => `
+        <div style="display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--border);font-size:13px;">
+          <div><strong>${esc(h.reason)}</strong><div style="font-size:11px;color:var(--muted);">${new Date(h.createdAt).toLocaleString('fr-FR')}</div></div>
+          <strong style="color:${h.delta >= 0 ? 'var(--brand-dark)' : 'var(--amber)'};">${h.delta >= 0 ? '+' : ''}${h.delta} pts</strong>
+        </div>`).join('')
+    : '<p style="color:var(--muted);font-size:13px;padding:12px 0;">Passez votre première commande pour cumuler vos points fidélité.</p>';
+}
+
+function pickLoyaltyRewardFromTab(rewId) {
+  selectedLoyaltyRewardId = selectedLoyaltyRewardId === rewId ? '' : rewId;
+  renderLoyaltyView();
+  if (selectedLoyaltyRewardId) {
+    showToast('Récompense sélectionnée — elle s’appliquera automatiquement dans votre panier.');
+    if (cart.length) openCheckoutModal();
+    else openClientSubTab('menu');
+  }
+}
+
+function renderMyOrdersPage() {
+  const labels = { SCHEDULED: 'Planifiée', PREPARING: 'En préparation', READY_FOR_PICKUP: 'Prête au comptoir', OUT_FOR_DELIVERY: 'En livraison', DELIVERED: 'Livrée', CANCELLED: 'Annulée' };
+  document.getElementById('myOrdersPageList').innerHTML = myOrders.length
+    ? myOrders.map(o => `
+        <div style="border:1px solid var(--border);border-radius:12px;padding:13px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div>
+            <strong>${o.orderNumber}</strong> • ${euro(o.total)} <span class="pill pill-neutral" style="font-size:11px;padding:2px 8px;">${o.fulfillmentType === 'pickup' ? 'Click & Collect' : 'Livraison'}</span>
+            <div style="font-size:12px;color:var(--muted);margin-top:3px;">${new Date(o.createdAt).toLocaleString('fr-FR')} • ${labels[o.status] || o.status}</div>
+          </div>
+          <button class="btn btn-ink btn-sm" onclick="openOrderTracking('${o.id}')">Suivre →</button>
+        </div>`).join('')
+    : '<p style="text-align:center;color:var(--muted);padding:26px;">Aucune commande pour le moment.</p>';
 }
 
 async function routeByRoleAndUrl() {
@@ -744,6 +891,8 @@ function goHome() {
 function showClientStorefront() {
   hideAllViews();
   document.getElementById('viewClient').style.display = 'block';
+  showBottomNav('menu');
+  renderFulfillmentInfo();
   renderStoreHero();
   renderCats();
   renderMenu();
@@ -782,6 +931,11 @@ function renderCats() {
 }
 function setCat(c) { activeCat = c; renderCats(); renderMenu(); }
 
+function isMenuEligible(cat) {
+  const c = String(cat || '').toLowerCase();
+  return c.includes('original') || c.includes('burger') || c.includes('toasty') || c.includes('bowl') || c.includes('wrap');
+}
+
 function renderMenu() {
   const q = (document.getElementById('searchInput').value || '').toLowerCase().trim();
   const cats = activeCat === 'Tout' ? [...new Set(menu.map(m => m.category))] : [activeCat];
@@ -795,6 +949,7 @@ function renderMenu() {
             <div class="food-title">${esc(m.name)}</div>
             <div class="food-badges">
               ${m.popular && m.available ? '<span class="badge-pop">Populaire</span>' : ''}
+              ${isMenuEligible(m.category) && m.available ? '<span class="badge-menu">Formule Menu dispo</span>' : ''}
               ${!m.available ? '<span class="badge-out">Indisponible</span>' : ''}
             </div>
             <div class="food-price">${euro(m.price)}</div>
@@ -873,17 +1028,38 @@ async function submitStoreReview() {
   } catch (err) { showToast(err.message); }
 }
 
-// --- MODAL PRODUIT ---
+// --- MODAL PRODUIT V2 (FORMULES MENU + SUPPLÉMENTS PAYANTS) ---
 function openProductModal(id) {
   pmItem = menu.find(m => m.id === id);
   if (!pmItem || !pmItem.available) return;
-  pmQty = 1; pmIngs = new Set(); pmSauces = new Set();
+  pmQty = 1; pmIsMenu = false; pmExtras = new Set(); pmIngs = new Set(); pmSauces = new Set();
   document.getElementById('pmTitle').textContent = pmItem.name;
   document.getElementById('pmImg').src = pmItem.img;
   document.getElementById('pmDesc').textContent = pmItem.desc;
   document.getElementById('pmPrice').textContent = euro(pmItem.price);
   document.getElementById('pmFreeNote').value = '';
+
+  const eligible = isMenuEligible(pmItem.category);
+  const upWrap = document.getElementById('pmMenuUpgradeWrap');
+  upWrap.style.display = eligible ? 'block' : 'none';
+  upWrap.classList.remove('active');
+  document.getElementById('pmIsMenuToggle').checked = false;
+  document.getElementById('pmMenuChoices').style.display = 'none';
+  if (eligible) {
+    document.getElementById('pmMenuSide').innerHTML = (v2Catalog.menuSides || []).map(s =>
+      `<option value="${s.id}">${esc(s.name)}${s.extraPrice > 0 ? ` (+${euro(s.extraPrice)})` : ' (inclus)'}</option>`
+    ).join('');
+    document.getElementById('pmMenuDrink').innerHTML = (v2Catalog.menuDrinks || []).map(d =>
+      `<option value="${d.id}">${esc(d.name)}</option>`
+    ).join('');
+  }
+
   document.getElementById('pmCustomWrap').style.display = pmItem.customizable ? 'block' : 'none';
+  document.getElementById('pmExtrasList').innerHTML = (v2Catalog.paidExtras || []).map(ex => `
+    <div class="extra-row" id="exRow-${ex.id}" onclick="togglePmExtra('${ex.id}')">
+      <span>${esc(ex.name)}</span>
+      <span style="color:var(--brand-dark);font-weight:700;">+${euro(ex.price)}</span>
+    </div>`).join('');
   document.getElementById('pmIngChips').innerHTML = QUICK_ING.map(t => `<span class="chip" onclick="togglePmChip(this,'ing','${t}')">${t}</span>`).join('');
   document.getElementById('pmSauceChips').innerHTML = QUICK_SAUCES.map(t => `<span class="chip" onclick="togglePmChip(this,'sauce','${t}')">Sauce ${t}</span>`).join('');
   updatePmTotal();
@@ -891,6 +1067,20 @@ function openProductModal(id) {
   renderItemStars(5);
   document.getElementById('itemRevComment').value = '';
   document.getElementById('itemModal').classList.add('open');
+}
+
+function togglePmMenuUpgrade(checked) {
+  pmIsMenu = Boolean(checked);
+  document.getElementById('pmMenuUpgradeWrap').classList.toggle('active', pmIsMenu);
+  document.getElementById('pmMenuChoices').style.display = pmIsMenu ? 'block' : 'none';
+  updatePmTotal();
+}
+
+function togglePmExtra(extraId) {
+  const row = document.getElementById('exRow-' + extraId);
+  if (pmExtras.has(extraId)) { pmExtras.delete(extraId); row?.classList.remove('selected'); }
+  else { pmExtras.add(extraId); row?.classList.add('selected'); }
+  updatePmTotal();
 }
 
 function switchProductTab(tab) {
@@ -906,9 +1096,25 @@ function togglePmChip(el, kind, val) {
   else { s.add(val); el.classList.add('selected'); }
 }
 function changePmQty(d) { pmQty = Math.max(1, pmQty + d); updatePmTotal(); }
+
+function computePmUnitPrice() {
+  let unit = Number(pmItem?.price || 0);
+  if (pmIsMenu) {
+    unit += Number(v2Catalog.menuUpgradePrice || 3.5);
+    const sideId = document.getElementById('pmMenuSide')?.value;
+    const side = (v2Catalog.menuSides || []).find(s => s.id === sideId);
+    if (side) unit += Number(side.extraPrice || 0);
+  }
+  for (const eid of pmExtras) {
+    const ex = (v2Catalog.paidExtras || []).find(x => x.id === eid);
+    if (ex) unit += Number(ex.price || 0);
+  }
+  return Number(unit.toFixed(2));
+}
+
 function updatePmTotal() {
   document.getElementById('pmQty').textContent = pmQty;
-  document.getElementById('pmBtnTotal').textContent = euro((pmItem?.price || 0) * pmQty);
+  document.getElementById('pmBtnTotal').textContent = euro(computePmUnitPrice() * pmQty);
 }
 
 function addCurrentItemToCart() {
@@ -918,12 +1124,33 @@ function addCurrentItemToCart() {
   const free = document.getElementById('pmFreeNote').value.trim();
   if (free) parts.push(free);
   const instructions = parts.join(' • ');
-  const ex = cart.find(c => c.id === pmItem.id && c.instructions === instructions);
+  const extrasArr = [...pmExtras].sort();
+  const menuSide = pmIsMenu ? (document.getElementById('pmMenuSide')?.value || 'frite') : null;
+  const menuDrink = pmIsMenu ? (document.getElementById('pmMenuDrink')?.value || 'coca') : null;
+  const unitPrice = computePmUnitPrice();
+
+  const labelBits = [];
+  if (pmIsMenu) {
+    const sObj = (v2Catalog.menuSides || []).find(s => s.id === menuSide);
+    const dObj = (v2Catalog.menuDrinks || []).find(d => d.id === menuDrink);
+    labelBits.push(`Menu (${sObj?.name || 'Frites'} + ${dObj?.name || 'Boisson'})`);
+  }
+  if (extrasArr.length) {
+    labelBits.push('+ ' + extrasArr.map(id => (v2Catalog.paidExtras || []).find(x => x.id === id)?.name || id).join(', '));
+  }
+  if (instructions) labelBits.push(instructions);
+  const displayDetails = labelBits.join(' • ');
+
+  const key = JSON.stringify([pmItem.id, pmIsMenu, menuSide, menuDrink, extrasArr, instructions]);
+  const ex = cart.find(c => c._key === key);
   if (ex) ex.qty += pmQty;
-  else cart.push({ id: pmItem.id, name: pmItem.name, price: pmItem.price, qty: pmQty, instructions });
+  else cart.push({
+    _key: key, id: pmItem.id, name: pmItem.name, price: unitPrice, qty: pmQty,
+    isMenu: pmIsMenu, menuSide, menuDrink, extras: extrasArr, instructions, displayDetails
+  });
   saveCart();
   closeModal('itemModal');
-  showToast(`${pmItem.name} ajouté au panier.`);
+  showToast(`${pmItem.name}${pmIsMenu ? ' (Menu)' : ''} ajouté au panier.`);
 }
 
 function renderItemStars(n) {
@@ -946,17 +1173,17 @@ async function submitItemReview() {
   } catch (err) { showToast(err.message); }
 }
 
-// --- PANIER & CHECKOUT ---
-function saveCart() { safeStorage.set('ws_cart_v2', JSON.stringify(cart)); renderCartFloat(); }
+// --- PANIER & CHECKOUT V2 (DEVIS SERVEUR EN TEMPS RÉEL) ---
+function saveCart() { safeStorage.set('ws_cart_v2_2', JSON.stringify(cart)); renderCartFloat(); }
 function renderCartFloat() {
   const bar = document.getElementById('cartFloat');
   const count = cart.reduce((s, i) => s + i.qty, 0);
-  if (count > 0 && document.getElementById('viewClient').style.display !== 'none') {
+  const onClientView = document.getElementById('viewClient').style.display !== 'none' || document.getElementById('viewLoyalty').style.display !== 'none';
+  if (count > 0 && onClientView) {
     const sub = cart.reduce((s, i) => s + i.price * i.qty, 0);
-    const fee = store ? Number(store.deliveryFee) : 5;
     document.getElementById('cfCount').textContent = count;
-    document.getElementById('cfFee').textContent = euro(fee);
-    document.getElementById('cfTotal').textContent = euro(sub + fee);
+    document.getElementById('cfModeLabel').textContent = fulfillmentType === 'pickup' ? 'Click & Collect (0 €)' : 'Livraison Metz';
+    document.getElementById('cfTotal').textContent = euro(sub);
     bar.classList.add('show');
   } else bar.classList.remove('show');
 }
@@ -964,6 +1191,10 @@ function renderCartFloat() {
 function openCheckoutModal() {
   if (!user) { pendingAfterAuth = 'checkout'; openAuthModal('register'); return; }
   document.getElementById('coErr').textContent = '';
+  document.getElementById('coDelivBtn').classList.toggle('active', fulfillmentType === 'delivery');
+  document.getElementById('coPickupBtn').classList.toggle('active', fulfillmentType === 'pickup');
+  document.getElementById('coPickupBtn').style.display = store?.clickAndCollectEnabled === false ? 'none' : 'block';
+
   document.getElementById('coUserBox').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
       <div><strong>${esc(user.fullName)}</strong> (${esc(user.phone)})<br/>${esc(user.address)} ${user.addressDetails ? '• ' + esc(user.addressDetails) : ''}</div>
@@ -972,32 +1203,52 @@ function openCheckoutModal() {
   setSchedMode(store && !store.isOpen ? 'later' : 'now');
   const cashOpt = document.getElementById('payOptCash');
   if (cashOpt) cashOpt.style.display = store?.allowCashPayment === false ? 'none' : 'block';
+
+  // Fidélité dans le panier
+  const pts = loyalty?.points ?? user?.loyaltyPoints ?? 0;
+  const loyBox = document.getElementById('coLoyaltyBox');
+  const eligibleRewards = (v2Catalog.loyaltyRewards || []).filter(r => pts >= r.pointsCost);
+  if (store?.loyaltyEnabled !== false && eligibleRewards.length > 0) {
+    loyBox.style.display = 'block';
+    document.getElementById('coLoyAvailPts').textContent = pts;
+    document.getElementById('coLoyaltySelect').innerHTML =
+      `<option value="">Ne pas utiliser mes points (${pts} pts)</option>` +
+      eligibleRewards.map(r => `<option value="${r.id}" ${selectedLoyaltyRewardId === r.id ? 'selected' : ''}>${esc(r.name)} (-${r.pointsCost} pts)</option>`).join('');
+  } else {
+    loyBox.style.display = 'none';
+    selectedLoyaltyRewardId = '';
+  }
+
   updatePayHintUI();
   renderCheckoutList();
   document.getElementById('checkoutModal').classList.add('open');
+  refreshCheckoutQuote();
 }
 
 function updatePayHintUI() {
   const cw = document.getElementById('cashChangeWrap');
   if (cw) cw.style.display = payMethod === 'cash' ? 'block' : 'none';
   const btn = document.getElementById('coPayBtn');
-  if (btn) btn.textContent = payMethod === 'cash' ? 'Commander (paiement en espèces)' : 'Payer et commander';
+  if (btn) btn.textContent = payMethod === 'cash'
+    ? (fulfillmentType === 'pickup' ? 'Commander (espèces au comptoir)' : 'Commander (espèces à la livraison)')
+    : 'Payer et commander';
   const prov = store?.paymentProvider || 'test';
   document.getElementById('coPayHint').textContent =
-    payMethod === 'cash' ? 'Vous réglerez directement en espèces au livreur lors de la livraison.'
+    payMethod === 'cash'
+      ? (fulfillmentType === 'pickup' ? 'Vous réglerez en espèces directement au comptoir d’Original’s.' : 'Vous réglerez directement en espèces au livreur à la remise.')
     : prov === 'revolut_merchant' ? 'Paiement sécurisé Revolut Business (Apple Pay, Visa, Revolut Pay)'
-    : prov === 'revolut_me' ? (store.revolutMeTag ? `Paiement vers le compte Revolut @${store.revolutMeTag}` : 'Paiement par virement vers le compte Revolut du restaurant')
+    : prov === 'revolut_me' ? (store.revolutMeTag ? `Paiement vers le compte Revolut @${store.revolutMeTag}` : 'Paiement vers le compte Revolut du restaurant')
     : prov === 'stripe' ? 'Paiement sécurisé Stripe (Apple Pay, Visa, Mastercard)'
-    : 'Mode Test actif (0 € débité) — configurez Revolut ou Stripe dans les réglages pour encaisser.';
+    : 'Mode Test actif (0 € débité) — configurez Revolut ou Stripe dans les réglages.';
 }
 
 function renderCheckoutList() {
   if (!cart.length) { closeModal('checkoutModal'); return; }
   document.getElementById('coItemsList').innerHTML = cart.map((c, idx) => `
-    <div style="display:flex;justify-content:space-between;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--border);gap:8px;">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--border);gap:8px;">
       <div>
         <strong>${esc(c.name)}</strong>
-        ${c.instructions ? `<div style="font-size:11.5px;color:var(--amber);font-weight:600;">${esc(c.instructions)}</div>` : ''}
+        ${(c.displayDetails || c.instructions) ? `<div style="font-size:11.5px;color:var(--amber);font-weight:600;">${esc(c.displayDetails || c.instructions)}</div>` : ''}
         <div style="font-size:12px;color:var(--muted);">${euro(c.price * c.qty)}</div>
       </div>
       <div style="display:flex;align-items:center;gap:6px;">
@@ -1006,14 +1257,52 @@ function renderCheckoutList() {
         <button class="btn btn-soft btn-sm" onclick="updCart(${idx},1)">+</button>
       </div>
     </div>`).join('');
-  const sub = cart.reduce((s, i) => s + i.price * i.qty, 0);
-  const fee = store ? Number(store.deliveryFee) : 5;
-  document.getElementById('coSub').textContent = euro(sub);
-  document.getElementById('coFee').textContent = euro(fee);
-  document.getElementById('coTotal').textContent = euro(sub + fee);
 }
 
-function updCart(idx, d) { cart[idx].qty += d; if (cart[idx].qty <= 0) cart.splice(idx, 1); saveCart(); renderCheckoutList(); }
+async function refreshCheckoutQuote() {
+  if (!cart.length) return;
+  try {
+    const promoCode = (document.getElementById('coPromoInput')?.value || '').trim();
+    const loyaltyRewardId = document.getElementById('coLoyaltySelect')?.value || selectedLoyaltyRewardId || '';
+    selectedLoyaltyRewardId = loyaltyRewardId;
+    const q = await api('/api/quote', {
+      method: 'POST',
+      body: JSON.stringify({
+        items: cart.map(c => ({ id: c.id, qty: c.qty, isMenu: c.isMenu, menuSide: c.menuSide, menuDrink: c.menuDrink, extras: c.extras, instructions: c.instructions })),
+        fulfillmentType,
+        promoCode,
+        loyaltyRewardId
+      })
+    });
+    currentQuote = q;
+    const zEl = document.getElementById('coZoneInfo');
+    if (zEl) {
+      zEl.textContent = q.deliveryZoneName || '';
+      zEl.style.color = q.outOfZone ? 'var(--danger)' : 'var(--brand-dark)';
+    }
+    const pMsg = document.getElementById('coPromoMsg');
+    if (pMsg) {
+      pMsg.textContent = q.promoMessage || '';
+      pMsg.style.color = q.promoValid ? 'var(--brand-dark)' : 'var(--danger)';
+    }
+    document.getElementById('coSub').textContent = euro(q.subtotal);
+    const pRow = document.getElementById('coPromoRow');
+    pRow.style.display = q.promoDiscount > 0 ? 'flex' : 'none';
+    document.getElementById('coPromoDisc').textContent = '−' + euro(q.promoDiscount);
+    const lRow = document.getElementById('coLoyRow');
+    lRow.style.display = q.loyaltyDiscount > 0 ? 'flex' : 'none';
+    document.getElementById('coLoyDisc').textContent = '−' + euro(q.loyaltyDiscount);
+    document.getElementById('coFeeLabel').textContent = q.fulfillmentType === 'pickup' ? 'Click & Collect (Sur place)' : 'Livraison';
+    document.getElementById('coFee').textContent = q.deliveryFee === 0 ? 'Offert (0,00 €)' : euro(q.deliveryFee);
+    document.getElementById('coTotal').textContent = euro(q.total);
+    document.getElementById('coPtsEarn').textContent = q.pointsToEarn > 0 ? `+${q.pointsToEarn} points fidélité gagnés sur cette commande` : '';
+    document.getElementById('coErr').textContent = q.outOfZone ? 'Adresse hors zone de livraison — passez en Click & Collect (0 €) !' : '';
+    document.getElementById('coPayBtn').disabled = Boolean(q.outOfZone);
+    updatePayHintUI();
+  } catch {}
+}
+
+function updCart(idx, d) { cart[idx].qty += d; if (cart[idx].qty <= 0) cart.splice(idx, 1); saveCart(); renderCheckoutList(); refreshCheckoutQuote(); }
 function setSchedMode(m) {
   schedMode = m;
   document.getElementById('coNowBtn').classList.toggle('active', m === 'now');
@@ -1038,38 +1327,31 @@ async function submitCheckout() {
   btn.disabled = true; btn.textContent = 'Validation en cours...';
   try {
     const scheduledFor = schedMode === 'later' ? new Date(document.getElementById('coSchedInput').value).toISOString() : null;
+    const promoCode = (document.getElementById('coPromoInput')?.value || '').trim();
+    const loyaltyRewardId = document.getElementById('coLoyaltySelect')?.value || selectedLoyaltyRewardId || '';
     const res = await api('/api/orders/checkout', {
       method: 'POST',
       body: JSON.stringify({
-        items: cart,
+        items: cart.map(c => ({ id: c.id, qty: c.qty, isMenu: c.isMenu, menuSide: c.menuSide, menuDrink: c.menuDrink, extras: c.extras, instructions: c.instructions })),
         generalNotes: document.getElementById('coNotes').value.trim(),
         scheduledFor,
+        fulfillmentType,
+        promoCode,
+        loyaltyRewardId,
         paymentMethod: payMethod,
         cashChangeFor: payMethod === 'cash' ? (document.getElementById('coCashChange')?.value || '') : ''
       })
     });
+    if (res.loyalty) { loyalty = res.loyalty; updateLoyaltyBadges(); }
     if (res.checkoutUrl) {
       window.location.href = res.checkoutUrl;
-    } else if (res.revolutPayUrl && res.order) {
-      cart = []; saveCart();
-      closeModal('checkoutModal');
-      myOrders.unshift(res.order);
-      renderNavbar();
-      window.open(res.revolutPayUrl, '_blank');
-      showToast('Lien Revolut ouvert — finalisez le règlement pour lancer la préparation.');
-      await openOrderTracking(res.order.id);
-    } else if (res.revolutIban && res.order) {
-      cart = []; saveCart();
-      closeModal('checkoutModal');
-      myOrders.unshift(res.order);
-      renderNavbar();
-      showToast(`Virement Revolut (${res.revolutIban}) — référence ${res.order.orderNumber}`);
-      await openOrderTracking(res.order.id);
     } else if (res.order) {
-      cart = []; saveCart();
+      cart = []; selectedLoyaltyRewardId = ''; saveCart();
       closeModal('checkoutModal');
       myOrders.unshift(res.order);
       renderNavbar();
+      if (res.revolutPayUrl) { window.open(res.revolutPayUrl, '_blank'); showToast('Lien Revolut ouvert.'); }
+      else if (res.revolutIban) showToast(`Virement Revolut (${res.revolutIban}) — réf ${res.order.orderNumber}`);
       await openOrderTracking(res.order.id);
     }
   } catch (err) {
@@ -1211,23 +1493,7 @@ async function doLogout() {
   await bootstrap();
 }
 
-function openMyOrders() {
-  const labels = {
-    SCHEDULED: 'Planifiée', PREPARING: 'En préparation', READY_FOR_PICKUP: 'Prête au comptoir',
-    OUT_FOR_DELIVERY: 'En livraison', DELIVERED: 'Livrée', CANCELLED: 'Annulée'
-  };
-  document.getElementById('myOrdersList').innerHTML = myOrders.length
-    ? myOrders.map(o => `
-        <div style="border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
-          <div>
-            <strong>${o.orderNumber}</strong> • ${euro(o.total)}<br/>
-            <span style="font-size:12px;color:var(--muted);">${new Date(o.createdAt).toLocaleString('fr-FR')} • ${labels[o.status] || o.status}</span>
-          </div>
-          <button class="btn btn-ink btn-sm" onclick="closeModal('myOrdersModal');openOrderTracking('${o.id}')">Suivre →</button>
-        </div>`).join('')
-    : '<p style="text-align:center;color:var(--muted);padding:24px;">Aucune commande pour le moment.</p>';
-  document.getElementById('myOrdersModal').classList.add('open');
-}
+function openMyOrders() { openClientSubTab('orders'); }
 
 // ==================== SUIVI COMMANDE CLIENT (WAZE METZ + OSM GPS + TICKET QR INTÉGRÉ) ====================
 async function openOrderTracking(orderId) {
@@ -1382,9 +1648,21 @@ function renderTrackedOrder() {
       <div><strong>${it.qty}x ${esc(it.name)}</strong>${it.instructions ? `<div style="font-size:11.5px;color:var(--amber);font-weight:600;">${esc(it.instructions)}</div>` : ''}</div>
       <strong>${euro(it.price * it.qty)}</strong>
     </div>`).join('');
+  const fp = document.getElementById('trFulfillPill');
+  if (fp) {
+    fp.innerHTML = o.fulfillmentType === 'pickup'
+      ? '<span class="pill pill-open">Click &amp; Collect — Retrait sur place (0 €)</span>'
+      : `<span class="pill pill-neutral">Livraison${o.deliveryZoneName ? ' • ' + esc(o.deliveryZoneName) : ''}</span>`;
+  }
   document.getElementById('trSub').textContent = euro(o.subtotal);
-  document.getElementById('trFee').textContent = euro(o.deliveryFee);
+  document.getElementById('trPromoRow').style.display = o.promoDiscount > 0 ? 'flex' : 'none';
+  document.getElementById('trPromoVal').textContent = '−' + euro(o.promoDiscount);
+  document.getElementById('trLoyRow').style.display = o.loyaltyDiscount > 0 ? 'flex' : 'none';
+  document.getElementById('trLoyVal').textContent = '−' + euro(o.loyaltyDiscount);
+  document.getElementById('trFee').textContent = o.deliveryFee === 0 ? 'Offert' : euro(o.deliveryFee);
+  document.getElementById('trTotalLabel').textContent = o.paymentStatus === 'CASH_ON_DELIVERY' ? 'À régler en espèces' : 'Total payé';
   document.getElementById('trTotal').textContent = euro(o.total);
+  document.getElementById('trPtsEarned').textContent = o.loyaltyPointsEarned > 0 ? `+${o.loyaltyPointsEarned} points fidélité crédités` : '';
   renderChatFeed('trChatFeed', o.messages, 'client');
 }
 
@@ -1421,12 +1699,16 @@ async function loadAdminState() {
   adminOrders = data.orders;
   adminUsers = data.users || [];
   adminPolls = data.polls;
+  adminPromos = data.promos || [];
+  adminAnalytics = data.analytics || null;
   reviews = data.reviews || [];
   adminNotifications = data.notifications || [];
   unreadNotifications = data.unreadNotifications || 0;
   renderAdminStats(data.stats);
   renderAdminStoreBar();
   renderAdminOrders();
+  renderAdminAnalytics();
+  renderAdminPromos();
   renderAdminUsers();
   renderAdminMenu();
   renderAdminPolls();
@@ -1444,12 +1726,127 @@ function renderAdminStats(st) {
 }
 
 function switchAdminTab(name, btn) {
-  ['orders', 'users', 'menu', 'polls', 'security', 'settings'].forEach(t => {
+  ['orders', 'analytics', 'promos', 'users', 'menu', 'polls', 'security', 'settings'].forEach(t => {
     const el = document.getElementById('admTab-' + t);
     if (el) el.style.display = t === name ? 'block' : 'none';
   });
   document.querySelectorAll('#viewAdmin .tab-btn').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
+  if (name === 'analytics') loadAdminAnalytics();
+}
+
+// --- STATISTIQUES AVANCÉES & EXPORT CSV COMPTABILITÉ ---
+async function loadAdminAnalytics() {
+  const days = document.getElementById('analyticsDays')?.value ?? '30';
+  const csvBtn = document.getElementById('exportCsvBtn');
+  if (csvBtn) csvBtn.href = `/api/admin/export/orders.csv?days=${encodeURIComponent(days)}&token=${encodeURIComponent(token)}`;
+  try {
+    adminAnalytics = await api(`/api/admin/analytics?days=${encodeURIComponent(days)}`);
+    renderAdminAnalytics();
+  } catch {}
+}
+
+function renderAdminAnalytics() {
+  const a = adminAnalytics;
+  if (!a) return;
+  const csvBtn = document.getElementById('exportCsvBtn');
+  if (csvBtn) csvBtn.href = `/api/admin/export/orders.csv?days=${encodeURIComponent(document.getElementById('analyticsDays')?.value ?? '30')}&token=${encodeURIComponent(token)}`;
+
+  document.getElementById('analyticsKpis').innerHTML = `
+    <div style="background:var(--surface-2);padding:12px;border-radius:10px;"><div style="font-size:11px;color:var(--muted);font-weight:600;">CA TOTAL TTC</div><div style="font-size:21px;font-weight:800;color:var(--brand-dark);margin-top:3px;">${euro(a.totalRevenue)}</div></div>
+    <div style="background:var(--surface-2);padding:12px;border-radius:10px;"><div style="font-size:11px;color:var(--muted);font-weight:600;">COMMANDES</div><div style="font-size:21px;font-weight:800;margin-top:3px;">${a.ordersCount}</div><div style="font-size:11px;color:var(--muted);">Panier moy. ${euro(a.avgBasket)}</div></div>
+    <div style="background:var(--surface-2);padding:12px;border-radius:10px;"><div style="font-size:11px;color:var(--muted);font-weight:600;">LIVRAISON / SUR PLACE</div><div style="font-size:17px;font-weight:800;margin-top:4px;">${a.deliveryCount} / ${a.pickupCount}</div><div style="font-size:11px;color:var(--muted);">Frais livr. ${euro(a.totalDeliveryFees)}</div></div>
+    <div style="background:var(--surface-2);padding:12px;border-radius:10px;"><div style="font-size:11px;color:var(--muted);font-weight:600;">EN LIGNE / ESPÈCES</div><div style="font-size:14px;font-weight:700;margin-top:4px;">${euro(a.onlineRevenue)} / ${euro(a.cashRevenue)}</div><div style="font-size:11px;color:var(--muted);">Remises : ${euro(a.totalDiscounts)}</div></div>
+  `;
+
+  const chart = document.getElementById('analyticsChart');
+  if (!a.daily?.length) {
+    chart.innerHTML = '<div style="width:100%;text-align:center;color:var(--muted);font-size:13px;align-self:center;">Aucune vente sur cette période.</div>';
+  } else {
+    const maxRev = Math.max(...a.daily.map(d => d.revenue), 1);
+    chart.innerHTML = a.daily.map(d => {
+      const h = Math.max(8, Math.round((d.revenue / maxRev) * 125));
+      return `
+        <div class="bar-col" title="${d.date} : ${euro(d.revenue)} (${d.orders} cmd)">
+          <div class="bar-val">${Math.round(d.revenue)}€</div>
+          <div class="bar-fill" style="height:${h}px;"></div>
+          <div class="bar-lbl">${d.date.slice(5)}</div>
+        </div>`;
+    }).join('');
+  }
+
+  document.getElementById('analyticsTopProducts').innerHTML = a.topProducts?.length
+    ? a.topProducts.map((p, idx) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid var(--border);font-size:13px;">
+          <div><strong>#${idx + 1} ${esc(p.name)}</strong></div>
+          <div><strong>${p.qty} vendu(s)</strong> • <span style="color:var(--brand-dark);font-weight:700;">${euro(p.revenue)}</span></div>
+        </div>`).join('')
+    : '<p style="color:var(--muted);font-size:13px;">Aucune vente enregistrée.</p>';
+}
+
+// --- CODES PROMO ADMIN ---
+function renderAdminPromos() {
+  const b = document.getElementById('admPromoBadge');
+  if (b) b.textContent = adminPromos.filter(p => p.active).length;
+  const box = document.getElementById('admPromosList');
+  if (!box) return;
+  box.innerHTML = adminPromos.length
+    ? adminPromos.map(p => {
+        const desc = p.type === 'percent' ? `-${p.value}%` : (p.type === 'fixed' ? `-${euro(p.value)}` : 'Livraison offerte');
+        return `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);gap:10px;flex-wrap:wrap;">
+            <div>
+              <strong>${esc(p.code)}</strong> <span class="pill ${p.active ? 'pill-open' : 'pill-neutral'}" style="font-size:11px;padding:2px 8px;">${desc}</span>
+              <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">Utilisé ${p.usesCount}${p.maxUses > 0 ? '/' + p.maxUses : ''} fois • Min. ${euro(p.minOrder)}</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-soft btn-sm" onclick="adminTogglePromo('${esc(p.code)}',${!p.active})">${p.active ? 'Mettre en pause' : 'Activer'}</button>
+              <button class="btn btn-danger-soft btn-sm" onclick="adminDeletePromo('${esc(p.code)}')">${SVG.trash}</button>
+            </div>
+          </div>`;
+      }).join('')
+    : '<p style="color:var(--muted);font-size:13px;">Aucun code promo créé.</p>';
+}
+
+async function adminSavePromo() {
+  try {
+    const r = await api('/api/admin/promos', {
+      method: 'POST',
+      body: JSON.stringify({
+        code: document.getElementById('prCode').value,
+        type: document.getElementById('prType').value,
+        value: Number(document.getElementById('prVal').value),
+        minOrder: Number(document.getElementById('prMin').value),
+        maxUses: Number(document.getElementById('prMax').value)
+      })
+    });
+    adminPromos = r.promos || [];
+    document.getElementById('prCode').value = '';
+    renderAdminPromos();
+    showToast('Code promo créé.');
+  } catch (err) { showToast(err.message); }
+}
+
+async function adminTogglePromo(code, active) {
+  const r = await api(`/api/admin/promos/${encodeURIComponent(code)}`, { method: 'PATCH', body: JSON.stringify({ active }) });
+  adminPromos = r.promos || [];
+  renderAdminPromos();
+}
+
+async function adminDeletePromo(code) {
+  const r = await api(`/api/admin/promos/${encodeURIComponent(code)}`, { method: 'DELETE' });
+  adminPromos = r.promos || [];
+  renderAdminPromos();
+  showToast('Code promo supprimé.');
+}
+
+async function adminGiftLoyalty(userId, name) {
+  try {
+    const r = await api(`/api/admin/users/${userId}/loyalty`, { method: 'POST', body: JSON.stringify({ delta: 100, reason: 'Cadeau +100 pts offert par Original’s' }) });
+    if (r.users) adminUsers = r.users;
+    renderAdminUsers();
+    showToast(`+100 points fidélité offerts à ${name}.`);
+  } catch (err) { showToast(err.message); }
 }
 
 function renderAdminStoreBar() {
@@ -1512,8 +1909,12 @@ function renderAdminOrders() {
       : '<span class="pill pill-amber">En préparation</span>';
     return `
       <div class="ord-card ${cls}">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <strong style="font-size:18px;">${o.orderNumber}</strong>${badge}
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div>
+            <strong style="font-size:18px;">${o.orderNumber}</strong>
+            <span class="pill ${o.fulfillmentType === 'pickup' ? 'pill-open' : 'pill-neutral'}" style="font-size:11px;padding:2px 8px;margin-left:6px;">${o.fulfillmentType === 'pickup' ? 'Click & Collect' : 'Livraison'}</span>
+          </div>
+          ${badge}
         </div>
         ${o.scheduledFor ? `<div style="background:var(--amber-soft);color:var(--amber);padding:6px 10px;border-radius:8px;font-size:12px;font-weight:700;">Planifiée : ${new Date(o.scheduledFor).toLocaleString('fr-FR')}</div>` : ''}
         <div style="font-size:13px;line-height:1.5;">
@@ -1629,9 +2030,10 @@ function renderAdminUsers() {
         </div>
         <div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px;">
           <div style="text-align:right;font-size:12px;">
-            <strong>${u.ordersCount}</strong> commande(s) • <strong style="color:var(--brand-dark);">${euro(u.totalSpent)}</strong>
+            <strong>${u.ordersCount}</strong> cmd • <strong style="color:var(--brand-dark);">${euro(u.totalSpent)}</strong> • <strong>${u.loyaltyPoints || 0} pts</strong>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${u.role === 'client' ? `<button class="btn btn-soft btn-sm" onclick="adminGiftLoyalty('${u.id}','${esc(u.fullName).replace(/'/g, "\\'")}')">+100 pts</button>` : ''}
             ${!isPrimaryAdmin ? `<button class="btn btn-ink btn-sm" onclick="openUserPermModal('${u.id}')">${SVG.shield} Permissions</button>` : '<span class="pill pill-neutral" style="font-size:11px;">Compte principal</span>'}
             ${u.phone ? `<a href="tel:${esc(u.phone)}" class="btn btn-soft btn-sm">${SVG.phone}</a>` : ''}
             ${!isPrimaryAdmin && u.id !== 'sys-driver' ? `<button class="btn btn-danger-soft btn-sm" onclick="adminDeleteUser('${u.id}','${esc(u.fullName).replace(/'/g, "\\'")}')">${SVG.trash}</button>` : ''}
@@ -2020,8 +2422,15 @@ function fillAdminSettings() {
   updateBrowserNotifState();
 
   document.getElementById('asPayProvider').value = adminStore.paymentProvider || 'test';
-  const ac = document.getElementById('asAllowCash');
-  if (ac) ac.checked = adminStore.allowCashPayment !== false;
+  const ac = document.getElementById('asAllowCash'); if (ac) ac.checked = adminStore.allowCashPayment !== false;
+  const cc = document.getElementById('asClickCollect'); if (cc) cc.checked = adminStore.clickAndCollectEnabled !== false;
+  const ly = document.getElementById('asLoyalty'); if (ly) ly.checked = adminStore.loyaltyEnabled !== false;
+  const zs = adminStore.deliveryZones || [{ maxKm: 3, fee: 3.5 }, { maxKm: 7, fee: 5 }, { maxKm: 12, fee: 7 }];
+  if (document.getElementById('z1Km')) {
+    document.getElementById('z1Km').value = zs[0]?.maxKm ?? 3; document.getElementById('z1Fee').value = zs[0]?.fee ?? 3.5;
+    document.getElementById('z2Km').value = zs[1]?.maxKm ?? 7; document.getElementById('z2Fee').value = zs[1]?.fee ?? 5;
+    document.getElementById('z3Km').value = zs[2]?.maxKm ?? 12; document.getElementById('z3Fee').value = zs[2]?.fee ?? 7;
+  }
   document.getElementById('asRevName').value = adminStore.revolutAccountName || 'Original’s Metz';
   document.getElementById('asRevTag').value = adminStore.revolutMeTag || '';
   document.getElementById('asRevIban').value = adminStore.revolutIban || '';
@@ -2058,6 +2467,13 @@ async function adminSaveSettings() {
         },
         paymentProvider: document.getElementById('asPayProvider').value,
         allowCashPayment: document.getElementById('asAllowCash')?.checked !== false,
+        clickAndCollectEnabled: document.getElementById('asClickCollect')?.checked !== false,
+        loyaltyEnabled: document.getElementById('asLoyalty')?.checked !== false,
+        deliveryZones: [
+          { id: 'z1', name: `Metz Proche (0 – ${Number(document.getElementById('z1Km')?.value || 3)} km)`, maxKm: Number(document.getElementById('z1Km')?.value || 3), fee: Number(document.getElementById('z1Fee')?.value || 3.5) },
+          { id: 'z2', name: `Metz Agglo (${Number(document.getElementById('z1Km')?.value || 3)} – ${Number(document.getElementById('z2Km')?.value || 7)} km)`, maxKm: Number(document.getElementById('z2Km')?.value || 7), fee: Number(document.getElementById('z2Fee')?.value || 5) },
+          { id: 'z3', name: `Périphérie (${Number(document.getElementById('z2Km')?.value || 7)} – ${Number(document.getElementById('z3Km')?.value || 12)} km)`, maxKm: Number(document.getElementById('z3Km')?.value || 12), fee: Number(document.getElementById('z3Fee')?.value || 7) }
+        ],
         revolutAccountName: document.getElementById('asRevName').value.trim(),
         revolutMeTag: document.getElementById('asRevTag').value.trim(),
         revolutIban: document.getElementById('asRevIban').value.trim(),
