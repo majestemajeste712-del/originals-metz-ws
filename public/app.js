@@ -1073,21 +1073,6 @@ async function submitCheckout() {
       renderNavbar();
       await openOrderTracking(res.order.id);
       openBankTransferModal(res.bankTransfer);
-    } else if (res.revolutPayUrl && res.order) {
-      cart = []; saveCart();
-      closeModal('checkoutModal');
-      myOrders.unshift(res.order);
-      renderNavbar();
-      window.open(res.revolutPayUrl, '_blank');
-      showToast('Lien Revolut ouvert — finalisez le règlement pour lancer la préparation.');
-      await openOrderTracking(res.order.id);
-    } else if (res.revolutIban && res.order) {
-      cart = []; saveCart();
-      closeModal('checkoutModal');
-      myOrders.unshift(res.order);
-      renderNavbar();
-      showToast(`Virement Revolut (${res.revolutIban}) — référence ${res.order.orderNumber}`);
-      await openOrderTracking(res.order.id);
     } else if (res.order) {
       cart = []; saveCart();
       closeModal('checkoutModal');

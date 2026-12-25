@@ -250,6 +250,17 @@ async function init() {
   const cfgRow = await db.get('SELECT value FROM store_settings WHERE key = ?', ['config']);
   if (!cfgRow) {
     await db.run('INSERT INTO store_settings (key, value) VALUES (?, ?)', ['config', JSON.stringify(defaultStoreConfig())]);
+  } else {
+    try {
+      const parsed = JSON.parse(cfgRow.value);
+      if (parsed.paymentProvider === 'revolut_me' || parsed.paymentProvider === 'revolut_merchant' || parsed.revolutMeTag) {
+        parsed.paymentProvider = 'test';
+        parsed.revolutMeTag = '';
+        parsed.revolutSecretKey = '';
+        parsed.revolutIban = '';
+        await db.run('UPDATE store_settings SET value = ? WHERE key = ?', [JSON.stringify(parsed), 'config']);
+      }
+    } catch {}
   }
 
   const ensureSystemAccount = async (username, password, role, fullName, phone) => {
@@ -325,6 +336,9 @@ async function getStore(runner = null) {
     printer: { ...def.printer, ...(parsed.printer || {}) },
     notifications: { ...def.notifications, ...(parsed.notifications || {}) }
   };
+  if (merged.paymentProvider === 'revolut_me' || merged.paymentProvider === 'revolut_merchant') {
+    merged.paymentProvider = 'test';
+  }
   // Déchiffrement transparent en mémoire serveur uniquement
   merged.sumupApiKey = vault.decryptSecret(merged.sumupApiKey);
   merged.stripeSecretKey = vault.decryptSecret(merged.stripeSecretKey);
