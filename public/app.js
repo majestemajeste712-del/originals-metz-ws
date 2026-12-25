@@ -205,8 +205,16 @@ function renderSideDrawerAccount() {
   const us = document.getElementById('drawerUserSub');
   const box = document.getElementById('drawerAccountLinks');
   const callLink = document.getElementById('drawerCallResto');
-  if (sn) sn.textContent = store?.restaurantName || 'Original’s';
-  if (callLink && store?.phone) callLink.href = 'tel:' + String(store.phone).replace(/\s+/g, '');
+  const revBtn = document.getElementById('drawerPrivateReviewBtn');
+  const isAdmin = hasAdminAccess(user);
+  const isDriver = !isAdmin && hasDriverAccess(user);
+
+  if (sn) sn.textContent = isAdmin ? 'Original’s Manager' : (isDriver ? 'Original’s Livreur' : (store?.restaurantName || 'Original’s'));
+  if (callLink) {
+    if (store?.phone) callLink.href = 'tel:' + String(store.phone).replace(/\s+/g, '');
+    callLink.style.display = isAdmin ? 'none' : 'flex';
+  }
+  if (revBtn) revBtn.style.display = (isAdmin || isDriver) ? 'none' : 'flex';
 
   if (!user) {
     if (us) us.textContent = 'Non connecté';
@@ -220,44 +228,53 @@ function renderSideDrawerAccount() {
     return;
   }
 
-  const roleTxt = user.role === 'admin' ? 'Administrateur' : (user.role === 'driver' ? 'Livreur' : 'Client');
+  const roleTxt = isAdmin ? 'Administrateur' : (isDriver ? 'Livreur' : 'Client');
   if (us) us.textContent = `${user.fullName} • ${roleTxt}`;
 
-  let html = `
+  if (isAdmin) {
+    box.innerHTML = `
+      <button class="drawer-link" onclick="closeSideDrawer(); openAuthModal()">
+        <span class="drawer-link-left">${SVG.user} Mon profil gérant</span>
+      </button>
+      <button class="drawer-link" onclick="closeSideDrawer(); switchAdminTab('orders')">
+        <span class="drawer-link-left">${SVG.sliders} Original’s Manager</span>
+      </button>
+      <button class="drawer-link" style="color:var(--danger);" onclick="closeSideDrawer(); doLogout()">
+        <span class="drawer-link-left">${SVG.logout} Déconnexion</span>
+      </button>`;
+    return;
+  }
+
+  if (isDriver) {
+    box.innerHTML = `
+      <button class="drawer-link" onclick="closeSideDrawer(); openAuthModal()">
+        <span class="drawer-link-left">${SVG.user} Mon profil livreur</span>
+      </button>
+      <button class="drawer-link" onclick="closeSideDrawer(); driverBackToList()">
+        <span class="drawer-link-left">${SVG.truck} Ma tournée &amp; Scanner QR</span>
+      </button>
+      <button class="drawer-link" style="color:var(--danger);" onclick="closeSideDrawer(); doLogout()">
+        <span class="drawer-link-left">${SVG.logout} Déconnexion</span>
+      </button>`;
+    return;
+  }
+
+  box.innerHTML = `
     <button class="drawer-link" onclick="closeSideDrawer(); openAuthModal()">
       <span class="drawer-link-left">${SVG.user} Gérer mon compte &amp; adresse</span>
     </button>
     <button class="drawer-link" onclick="closeSideDrawer(); openMyOrders()">
       <span class="drawer-link-left">${SVG.bag} Mes commandes (${myOrders.length})</span>
-    </button>`;
-
-  if (hasAdminAccess(user)) {
-    html += `
-      <button class="drawer-link" onclick="closeSideDrawer(); switchWorkspace('admin')">
-        <span class="drawer-link-left">${SVG.sliders} Espace Gestion (Cuisine)</span>
-      </button>`;
-  }
-  if (hasDriverAccess(user)) {
-    html += `
-      <button class="drawer-link" onclick="closeSideDrawer(); switchWorkspace('driver')">
-        <span class="drawer-link-left">${SVG.truck} Espace Livreur (GPS &amp; Scan)</span>
-      </button>`;
-  }
-  if (hasAdminAccess(user) || hasDriverAccess(user)) {
-    html += `
-      <button class="drawer-link" onclick="closeSideDrawer(); switchWorkspace('client')">
-        <span class="drawer-link-left">${SVG.bag} Voir la boutique client</span>
-      </button>`;
-  }
-  html += `
+    </button>
     <button class="drawer-link" style="color:var(--danger);" onclick="closeSideDrawer(); doLogout()">
       <span class="drawer-link-left">${SVG.logout} Déconnexion</span>
     </button>`;
-  box.innerHTML = html;
 }
 
 function switchWorkspace(mode) {
-  activeWorkspace = mode;
+  if (hasAdminAccess(user)) { activeWorkspace = 'admin'; renderNavbar(); routeByRoleAndUrl(); return; }
+  if (hasDriverAccess(user)) { activeWorkspace = 'driver'; renderNavbar(); routeByRoleAndUrl(); return; }
+  activeWorkspace = 'client';
   renderNavbar();
   routeByRoleAndUrl();
 }
@@ -651,36 +668,38 @@ function updateLoyaltyBadges() {
 }
 
 function getEffectiveWorkspace() {
-  if (activeWorkspace !== 'auto') {
-    if (activeWorkspace === 'admin' && hasAdminAccess(user)) return 'admin';
-    if (activeWorkspace === 'driver' && hasDriverAccess(user)) return 'driver';
-    if (activeWorkspace === 'client') return 'client';
-  }
+  // Séparation stricte des espaces : Admin = Original's Manager uniquement, Livreur = Original's Livreur uniquement
   if (hasAdminAccess(user)) return 'admin';
   if (hasDriverAccess(user)) return 'driver';
   return 'client';
 }
 
 function renderNavbar() {
-  document.getElementById('navStoreName').textContent = store?.restaurantName || 'Original’s';
+  const titleEl = document.getElementById('navStoreName');
+  const tagEl = document.getElementById('navRoleTag');
   const sub = document.getElementById('navSubtitle');
   const nav = document.getElementById('navActions');
   const standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone;
-  const ws = getEffectiveWorkspace();
+  const restoTel = 'tel:' + String(store?.phone || '0699658594').replace(/\s+/g, '');
 
   if (hasAdminAccess(user)) {
-    sub.textContent = ws === 'client' ? 'Aperçu boutique client' : 'Gestion • ADMINSHOP';
+    if (titleEl) titleEl.textContent = 'Original’s Manager';
+    if (tagEl) tagEl.textContent = 'PRO';
+    sub.textContent = 'Gestion restaurant • ADMINSHOP';
     nav.innerHTML = `
-      <button class="btn btn-soft btn-sm" onclick="switchWorkspace('${ws === 'client' ? 'admin' : 'client'}')">${ws === 'client' ? 'Retour Gestion' : 'Boutique client'}</button>
       <button class="btn btn-danger-soft btn-sm" onclick="doLogout()">${SVG.logout} Déconnexion</button>
     `;
   } else if (hasDriverAccess(user)) {
-    sub.textContent = ws === 'client' ? 'Boutique client' : 'Espace Livreur • Waze & GPS';
+    if (titleEl) titleEl.textContent = 'Original’s Livreur';
+    if (tagEl) tagEl.textContent = 'GPS';
+    sub.textContent = 'Scan QR • Tournée optimisée';
     nav.innerHTML = `
-      <button class="btn btn-soft btn-sm" onclick="switchWorkspace('${ws === 'client' ? 'driver' : 'client'}')">${ws === 'client' ? 'Mes courses' : 'Boutique'}</button>
+      <a href="${restoTel}" class="btn btn-soft btn-sm">${SVG.phone} Restaurant</a>
       <button class="btn btn-danger-soft btn-sm" onclick="doLogout()">${SVG.logout} Déconnexion</button>
     `;
   } else {
+    if (titleEl) titleEl.textContent = store?.restaurantName || 'Original’s';
+    if (tagEl) tagEl.textContent = 'V2';
     const feeTxt = store?.deliveryPricingMode === 'per_km'
       ? (Number(store.deliveryPricePerKm || 0) === 0 && Number(store.deliveryBaseFee || 0) === 0
           ? 'Livraison offerte'
@@ -714,6 +733,10 @@ function showBottomNav(activeKey = 'menu') {
 }
 
 function openClientSubTab(tab) {
+  if (hasAdminAccess(user) || hasDriverAccess(user)) {
+    routeByRoleAndUrl();
+    return;
+  }
   if (tab === 'menu') {
     showClientStorefront();
     return;
@@ -861,19 +884,21 @@ async function routeByRoleAndUrl() {
     return;
   }
 
-  if (qTicket && hasDriverAccess(user)) {
+  if (qTicket && hasDriverAccess(user) && !hasAdminAccess(user)) {
     hideAllViews();
     document.getElementById('viewDriver').style.display = 'block';
     connectRoleSSE('driver');
-    await loadDriverOrderByTicket(qTicket);
+    await driverScanAndAddTicket(qTicket);
+    history.replaceState({}, '', '/');
     return;
   }
 
-  if (qComplete && hasDriverAccess(user)) {
+  if (qComplete && hasDriverAccess(user) && !hasAdminAccess(user)) {
     hideAllViews();
     document.getElementById('viewDriver').style.display = 'block';
     await completeOrderByClientToken(qComplete);
     history.replaceState({}, '', '/');
+    await loadDriverOrders();
     return;
   }
 
@@ -918,6 +943,10 @@ function goHome() {
 
 // ==================== ESPACE CLIENT ====================
 function showClientStorefront() {
+  if (hasAdminAccess(user) || hasDriverAccess(user)) {
+    routeByRoleAndUrl();
+    return;
+  }
   hideAllViews();
   document.getElementById('viewClient').style.display = 'block';
   showBottomNav('menu');
@@ -3608,17 +3637,26 @@ function renderDriverDashboard() {
   const st = driverFleetState;
   if (!st) return;
 
-  // 1. Barre de présence GPS flotte
+  // 1. Barre de présence GPS flotte + lien appel restaurant
   const pTxt = document.getElementById('drvFleetPresenceText');
   const pBtn = document.getElementById('drvFleetGpsBtn');
+  const pPulse = document.getElementById('drvLivePulse');
+  const restoTel = 'tel:' + String(store?.phone || '0699658594').replace(/\s+/g, '');
+  const topCall = document.getElementById('drvTopCallRestoBtn');
+  const tourCall = document.getElementById('drvTourCallRestoBtn');
+  if (topCall) topCall.href = restoTel;
+  if (tourCall) tourCall.href = restoTel;
+
   if (pTxt) {
     if (st.driver?.driverLat != null) {
       const distStr = st.driver.distanceToRestoKm != null ? ` • à ${st.driver.distanceToRestoKm.toFixed(1).replace('.', ',')} km du restaurant` : '';
       pTxt.textContent = `GPS actif (${st.driver.driverLat.toFixed(4)}, ${st.driver.driverLng.toFixed(4)})${distStr}`;
       pTxt.style.color = 'var(--brand-dark)';
+      if (pPulse) pPulse.classList.remove('closed');
     } else {
-      pTxt.textContent = 'Partage GPS inactif — activez-le pour être visible sur la carte du restaurant';
+      pTxt.textContent = 'Partage GPS inactif — activez-le pour être visible et optimiser votre itinéraire';
       pTxt.style.color = 'inherit';
+      if (pPulse) pPulse.classList.add('closed');
     }
   }
   if (pBtn) pBtn.textContent = fleetGpsWatchId !== null ? 'GPS actif (Arrêter)' : 'Activer mon GPS';
@@ -3660,8 +3698,9 @@ function renderDriverDashboard() {
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;">
           <a href="${s.wazeUrl}" target="_blank" class="btn btn-blue btn-sm">Waze</a>
-          <a href="tel:${esc(String(s.customerPhone || '').replace(/\s+/g, ''))}" class="btn btn-soft btn-sm">Appeler</a>
-          <button type="button" class="btn btn-ink btn-sm" onclick="loadDriverOrderByTicket('${s.ticketQrToken}')">Détail / Chat / QR</button>
+          <a href="tel:${esc(String(s.customerPhone || '').replace(/\s+/g, ''))}" class="btn btn-soft btn-sm">Appeler client</a>
+          <button type="button" class="btn btn-ink btn-sm" onclick="loadDriverOrderByTicket('${s.ticketQrToken}')">Message client</button>
+          <a href="${restoTel}" class="btn btn-ghost btn-sm">Appeler resto</a>
           <button type="button" class="btn btn-brand btn-sm" onclick="driverCompleteStopQuick('${s.clientQrToken}','${s.orderNumber}')">✓ Livrée</button>
         </div>
       </div>`).join('');
@@ -4004,20 +4043,60 @@ async function completeOrderByClientToken(clientToken) {
   showToast('Commande clôturée.');
 }
 
+async function driverScanAndAddTicket(ticketToken) {
+  try {
+    const res = await api(`/api/driver/scan-ticket/${encodeURIComponent(ticketToken)}`, {
+      method: 'POST',
+      body: JSON.stringify({ driverName: user?.fullName, driverPhone: user?.phone })
+    });
+    if (res.fleetState) {
+      driverFleetState = res.fleetState;
+      driverOrders = [...(res.fleetState.carriedOrders || []), ...(res.fleetState.availableOrders || [])];
+      document.getElementById('drvListSection').style.display = 'block';
+      document.getElementById('drvActiveSection').style.display = 'none';
+      renderDriverDashboard();
+    } else {
+      await loadDriverOrders();
+    }
+    const nStops = driverFleetState?.route?.stops?.length || 1;
+    showToast(`Ticket ${res.order?.orderNumber || ''} scanné ! Itinéraire optimisé mis à jour (${nStops} étape${nStops > 1 ? 's' : ''}).`);
+    if (fleetGpsWatchId === null && navigator.geolocation) driverToggleFleetGps();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
 async function driverToggleCamera(mode) {
   const targetId = mode === 'ticket' ? 'drvQrTicket' : 'drvQrClient';
-  if (html5Qr) { await html5Qr.stop().catch(() => {}); html5Qr = null; document.getElementById(targetId).innerHTML = ''; return; }
+  const mainBtn = document.getElementById('drvScanMainBtn');
+  if (html5Qr) {
+    await html5Qr.stop().catch(() => {});
+    html5Qr = null;
+    document.getElementById(targetId).innerHTML = '';
+    if (mode === 'ticket' && mainBtn) mainBtn.textContent = 'Scanner un QR Code';
+    return;
+  }
   try {
+    if (mode === 'ticket' && mainBtn) mainBtn.textContent = 'Fermer la caméra';
     html5Qr = new Html5Qrcode(targetId);
     await html5Qr.start({ facingMode: 'environment' }, { fps: 10, qrbox: 220 }, async (decoded) => {
-      await html5Qr.stop().catch(() => {}); html5Qr = null; document.getElementById(targetId).innerHTML = '';
+      await html5Qr.stop().catch(() => {});
+      html5Qr = null;
+      document.getElementById(targetId).innerHTML = '';
+      if (mode === 'ticket' && mainBtn) mainBtn.textContent = 'Scanner un QR Code';
       try {
         const u = new URL(decoded);
-        if (u.searchParams.get('ticket')) await loadDriverOrderByTicket(u.searchParams.get('ticket'));
-        else if (u.searchParams.get('complete')) await completeOrderByClientToken(u.searchParams.get('complete'));
+        if (u.searchParams.get('ticket')) await driverScanAndAddTicket(u.searchParams.get('ticket'));
+        else if (u.searchParams.get('complete')) {
+          await completeOrderByClientToken(u.searchParams.get('complete'));
+          await loadDriverOrders();
+        }
       } catch { showToast('QR lu : ' + decoded); }
     });
-  } catch (err) { showToast('Caméra indisponible : ' + err); }
+  } catch (err) {
+    if (mode === 'ticket' && mainBtn) mainBtn.textContent = 'Scanner un QR Code';
+    showToast('Caméra indisponible : ' + err);
+  }
 }
 
 // --- TEMPS RÉEL (SSE) ---
