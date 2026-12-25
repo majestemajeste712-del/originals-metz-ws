@@ -458,27 +458,51 @@
         <input id="asLng" type="hidden" value="6.1710" />
         <div id="asGpsCoordsLabel" style="font-size:11.5px;color:var(--muted);margin:5px 0 8px;">GPS : 49.13150, 6.17100 — Déplacez le point noir ou tirez les poignées colorées pour dessiner vos rayons.</div>
 
+        <label style="margin-top:4px;">Mode de calcul des frais de livraison</label>
+        <div class="seg" style="margin-bottom:10px;">
+          <button type="button" id="dpModeZones" class="active" onclick="setDeliveryPricingMode('zones')">Par 3 zones (paliers km)</button>
+          <button type="button" id="dpModePerKm" onclick="setDeliveryPricingMode('per_km')">Ajusté au kilomètre (€ / km)</button>
+        </div>
+
         <div class="seg" style="margin-bottom:8px;">
           <button type="button" id="zmModeDrag" class="active" onclick="setZoneDrawMode('drag')">Déplacer / Poignées</button>
           <button type="button" id="zmModeZ1" onclick="setZoneDrawMode('z1')">Tracer Z1</button>
           <button type="button" id="zmModeZ2" onclick="setZoneDrawMode('z2')">Tracer Z2</button>
           <button type="button" id="zmModeZ3" onclick="setZoneDrawMode('z3')">Tracer Rayon Max</button>
+          <button type="button" id="zmModeTest" onclick="setZoneDrawMode('test')">Tester un point</button>
         </div>
         <div id="adminZoneMap" class="map-box" style="height:340px;margin-bottom:8px;"></div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-          <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11.5px;font-weight:600;">
+          <div id="zoneMapLegend" style="display:flex;gap:10px;flex-wrap:wrap;font-size:11.5px;font-weight:600;">
             <span style="color:#15803d;">● Zone 1 proche</span>
             <span style="color:#1d4ed8;">● Zone 2 agglo</span>
             <span style="color:#d97706;">● Zone 3 rayon max (hors cercle = hors zone)</span>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <button type="button" class="btn btn-soft btn-sm" onclick="fitAdminZoneMap()">Recentrer</button>
-            <button type="button" class="btn btn-soft btn-sm" onclick="applyZoneFeePreset('free')">Tout à 0 €</button>
-            <button type="button" class="btn btn-soft btn-sm" onclick="applyZoneFeePreset('standard')">3,50 / 5 / 7 €</button>
+            <button type="button" id="zonePresetFreeBtn" class="btn btn-soft btn-sm" onclick="applyZoneFeePreset('free')">Tout à 0 €</button>
+            <button type="button" id="zonePresetStdBtn" class="btn btn-soft btn-sm" onclick="applyZoneFeePreset('standard')">3,50 / 5 / 7 €</button>
           </div>
         </div>
 
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:10px;">
+        <!-- Panneau Mode 2 : Tarif ajusté au km -->
+        <div id="perKmPricingBox" style="display:none;background:var(--surface-2);border:1px solid rgba(217,119,6,0.35);border-left:4px solid #d97706;border-radius:12px;padding:12px;margin-bottom:12px;">
+          <div style="font-weight:700;font-size:13.5px;color:#b45309;margin-bottom:8px;">Tarification automatique au kilomètre (distance GPS exacte)</div>
+          <div style="margin-bottom:10px;">
+            <label style="margin-top:0;">Rayon maximum de livraison : <strong id="pkMaxKmLabel">12,0</strong> km (tirez la poignée orange ou le curseur)</label>
+            <input id="pkMaxKmRange" type="range" min="1" max="40" step="0.5" value="12" oninput="syncZoneRadiusFromUI(3, this.value); updatePerKmPreview();" />
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;">
+            <div><label style="margin-top:0;font-size:11.5px;">Départ fixe (€)</label><input id="asDelBaseFee" type="number" min="0" step="0.1" value="0" oninput="updatePerKmPreview()" /></div>
+            <div><label style="margin-top:0;font-size:11.5px;">Prix par km (€/km)</label><input id="asDelPerKm" type="number" min="0" step="0.1" value="0.5" oninput="updatePerKmPreview()" /></div>
+            <div><label style="margin-top:0;font-size:11.5px;">Km gratuits inclus</label><input id="asDelFreeKm" type="number" min="0" step="0.5" value="0" oninput="updatePerKmPreview()" /></div>
+            <div><label style="margin-top:0;font-size:11.5px;">Minimum (€, 0=aucun)</label><input id="asDelMinFee" type="number" min="0" step="0.5" value="0" oninput="updatePerKmPreview()" /></div>
+            <div><label style="margin-top:0;font-size:11.5px;">Plafond max (€, 0=aucun)</label><input id="asDelMaxFee" type="number" min="0" step="0.5" value="0" oninput="updatePerKmPreview()" /></div>
+          </div>
+          <div id="perKmPreviewBar" style="margin-top:10px;padding:9px 11px;background:var(--surface);border-radius:9px;border:1px solid var(--border);font-size:12px;line-height:1.55;"></div>
+        </div>
+
+        <div id="zonesCardsGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:10px;">
           <div style="background:var(--surface-2);border:1px solid rgba(21,128,61,0.35);border-left:4px solid #16a34a;border-radius:10px;padding:10px;">
             <div style="font-weight:700;font-size:13px;color:#15803d;">Zone 1 (Proche)</div>
             <label style="margin-top:6px;">Rayon : <strong id="z1KmLabel">3,0</strong> km</label>
@@ -989,6 +1013,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=23"></script>
+  <script src="/app.js?v=24"></script>
 </body>
 </html>
