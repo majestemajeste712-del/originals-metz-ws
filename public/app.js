@@ -753,10 +753,13 @@ function renderFulfillmentInfo() {
     el.innerHTML = '<strong style="color:var(--brand-dark);">Click &amp; Collect : 0,00 € livraison</strong> • Retrait au 55 Av. de Thionville, Metz (~15 min)';
   } else {
     const zones = store?.deliveryZones || [];
-    if (zones.length) {
+    const allFree = zones.length ? zones.every(z => Number(z.fee) === 0) : Number(store?.deliveryFee ?? 0) === 0;
+    if (allFree) {
+      el.innerHTML = '<strong style="color:var(--brand-dark);">Livraison offerte (0,00 €)</strong> sur Metz &amp; Agglomération • Aucun minimum';
+    } else if (zones.length) {
       el.textContent = 'Zones Metz : ' + zones.map(z => `${euro(z.fee)} (≤${z.maxKm} km)`).join(' • ');
     } else {
-      el.textContent = `Livraison Metz : ${euro(store?.deliveryFee ?? 5)} • Aucun minimum`;
+      el.textContent = `Livraison Metz : ${euro(store?.deliveryFee ?? 0)} • Aucun minimum`;
     }
   }
 }
@@ -810,7 +813,11 @@ function pickLoyaltyRewardFromTab(rewId) {
 }
 
 function renderMyOrdersPage() {
-  const labels = { SCHEDULED: 'Planifiée', PREPARING: 'En préparation', READY_FOR_PICKUP: 'Prête au comptoir', OUT_FOR_DELIVERY: 'En livraison', DELIVERED: 'Livrée', CANCELLED: 'Annulée' };
+  const labels = {
+    PENDING_PAYMENT: 'Paiement en attente', AWAITING_ACCEPTANCE: 'En attente de validation',
+    SCHEDULED: 'Planifiée', PREPARING: 'En préparation', READY_FOR_PICKUP: 'Prête au comptoir',
+    OUT_FOR_DELIVERY: 'En livraison', DELIVERED: 'Livrée', CANCELLED: 'Refusée / Annulée'
+  };
   document.getElementById('myOrdersPageList').innerHTML = myOrders.length
     ? myOrders.map(o => `
         <div style="border:1px solid var(--border);border-radius:12px;padding:13px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -851,6 +858,11 @@ async function routeByRoleAndUrl() {
     await completeOrderByClientToken(qComplete);
     history.replaceState({}, '', '/');
     return;
+  }
+
+  if (params.get('payment') === 'unpaid' || params.get('payment') === 'cancelled') {
+    history.replaceState({}, '', '/');
+    showToast('Paiement non finalisé : la commande n’est pas acceptée tant que l’argent n’a pas été versé.');
   }
 
   if (qOrder && user) {
@@ -904,8 +916,9 @@ function showClientStorefront() {
 function renderStoreHero() {
   if (!store) return;
   document.getElementById('heroTitle').textContent = store.restaurantName;
+  const feeText = Number(store.deliveryFee) === 0 ? 'Livraison offerte (0,00 €)' : `Livraison ${euro(store.deliveryFee)}`;
   document.getElementById('heroMeta').textContent =
-    `${store.address} • ${store.hoursText} • Livraison ${euro(store.deliveryFee)} • Aucun minimum`;
+    `${store.address} • ${store.hoursText} • ${feeText} • Aucun minimum`;
   document.getElementById('heroCallResto').href = 'tel:' + String(store.phone || '').replace(/\s+/g, '');
 
   const pill = document.getElementById('heroStatusPill');
@@ -1203,6 +1216,17 @@ function openCheckoutModal() {
   setSchedMode(store && !store.isOpen ? 'later' : 'now');
   const cashOpt = document.getElementById('payOptCash');
   if (cashOpt) cashOpt.style.display = store?.allowCashPayment === false ? 'none' : 'block';
+  const ribOpt = document.getElementById('payOptBankRib');
+  const ribEnabled = Boolean((store?.paymentProvider === 'bank_rib' || store?.allowBankTransfer) && store?.bankRibConfigured);
+  if (ribOpt) ribOpt.style.display = ribEnabled ? 'block' : 'none';
+  if (store?.paymentProvider === 'bank_rib' && ribEnabled && payMethod !== 'cash') {
+    payMethod = 'bank_rib';
+  } else if (payMethod === 'bank_rib' && !ribEnabled) {
+    payMethod = 'apple_pay';
+  } else if (payMethod === 'cash' && store?.allowCashPayment === false) {
+    payMethod = 'apple_pay';
+  }
+  document.querySelectorAll('.pay-opt').forEach(el => el.classList.toggle('active', el.dataset.pm === payMethod));
 
   // Fidélité dans le panier
   const pts = loyalty?.points ?? user?.loyaltyPoints ?? 0;
@@ -1228,18 +1252,19 @@ function openCheckoutModal() {
 function updatePayHintUI() {
   const cw = document.getElementById('cashChangeWrap');
   if (cw) cw.style.display = payMethod === 'cash' ? 'block' : 'none';
+  const prov = store?.paymentProvider || 'test';
+  const isBankRib = payMethod === 'bank_rib' || (payMethod !== 'cash' && prov === 'bank_rib');
   const btn = document.getElementById('coPayBtn');
   if (btn) btn.textContent = payMethod === 'cash'
     ? (fulfillmentType === 'pickup' ? 'Commander (espèces au comptoir)' : 'Commander (espèces à la livraison)')
-    : 'Payer et commander';
-  const prov = store?.paymentProvider || 'test';
+    : (isBankRib ? 'Commander et afficher le RIB / IBAN' : 'Payer et commander');
   document.getElementById('coPayHint').textContent =
     payMethod === 'cash'
       ? (fulfillmentType === 'pickup' ? 'Vous réglerez en espèces directement au comptoir d’Original’s.' : 'Vous réglerez directement en espèces au livreur à la remise.')
-    : prov === 'revolut_merchant' ? 'Paiement sécurisé Revolut Business (Apple Pay, Visa, Revolut Pay)'
-    : prov === 'revolut_me' ? (store.revolutMeTag ? `Paiement vers le compte Revolut @${store.revolutMeTag}` : 'Paiement vers le compte Revolut du restaurant')
-    : prov === 'stripe' ? 'Paiement sécurisé Stripe (Apple Pay, Visa, Mastercard)'
-    : 'Mode Test actif (0 € débité) — configurez Revolut ou Stripe dans les réglages.';
+    : isBankRib ? 'Virement bancaire instantané sécurisé vers le RIB du restaurant (acceptée dès réception).'
+    : prov === 'sumup' ? 'Paiement sécurisé SumUp 3D Secure PCI-DSS (Visa, Mastercard, Apple Pay, Google Pay).'
+    : prov === 'stripe' ? 'Paiement sécurisé Stripe 3D Secure PCI-DSS (Apple Pay, Visa, Mastercard).'
+    : 'Mode Test actif (0 € débité) — configurez SumUp, RIB ou Stripe dans les réglages pour encaisser.';
 }
 
 function renderCheckoutList() {
@@ -1345,13 +1370,18 @@ async function submitCheckout() {
     if (res.loyalty) { loyalty = res.loyalty; updateLoyaltyBadges(); }
     if (res.checkoutUrl) {
       window.location.href = res.checkoutUrl;
+    } else if (res.bankTransfer && res.order) {
+      cart = []; selectedLoyaltyRewardId = ''; saveCart();
+      closeModal('checkoutModal');
+      myOrders.unshift(res.order);
+      renderNavbar();
+      await openOrderTracking(res.order.id);
+      openBankTransferModal(res.bankTransfer);
     } else if (res.order) {
       cart = []; selectedLoyaltyRewardId = ''; saveCart();
       closeModal('checkoutModal');
       myOrders.unshift(res.order);
       renderNavbar();
-      if (res.revolutPayUrl) { window.open(res.revolutPayUrl, '_blank'); showToast('Lien Revolut ouvert.'); }
-      else if (res.revolutIban) showToast(`Virement Revolut (${res.revolutIban}) — réf ${res.order.orderNumber}`);
       await openOrderTracking(res.order.id);
     }
   } catch (err) {
@@ -1495,6 +1525,32 @@ async function doLogout() {
 
 function openMyOrders() { openClientSubTab('orders'); }
 
+let currentBankTransfer = null;
+
+function openBankTransferModal(info = null) {
+  const data = info || currentBankTransfer;
+  if (!data) { showToast('Coordonnées RIB indisponibles.'); return; }
+  currentBankTransfer = data;
+  document.getElementById('btHolder').textContent = data.holderName || 'Original’s Metz';
+  const bankRow = document.getElementById('btBankRow');
+  if (data.bankName) { bankRow.style.display = 'block'; document.getElementById('btBankName').textContent = data.bankName; }
+  else { bankRow.style.display = 'none'; }
+  document.getElementById('btAmount').textContent = euro(data.amount);
+  document.getElementById('btIban').textContent = data.iban || '';
+  const bicRow = document.getElementById('btBicRow');
+  if (data.bic) { bicRow.style.display = 'block'; document.getElementById('btBic').textContent = data.bic; }
+  else { bicRow.style.display = 'none'; }
+  document.getElementById('btRef').textContent = data.reference || '';
+  document.getElementById('bankTransferModal').classList.add('open');
+}
+
+async function copyBankField(elId, label) {
+  const txt = document.getElementById(elId)?.textContent?.trim();
+  if (!txt) return;
+  try { await navigator.clipboard.writeText(txt); showToast(`${label} copié.`); }
+  catch { showToast(`${label} : ${txt}`); }
+}
+
 // ==================== SUIVI COMMANDE CLIENT (WAZE METZ + OSM GPS + TICKET QR INTÉGRÉ) ====================
 async function openOrderTracking(orderId) {
   hideAllViews();
@@ -1502,6 +1558,7 @@ async function openOrderTracking(orderId) {
   history.replaceState({}, '', `/?order=${orderId}`);
   const res = await api(`/api/orders/${orderId}`);
   trackedOrder = res.order;
+  currentBankTransfer = res.bankTransfer || null;
   clientMapMode = 'waze';
   switchClientMapMode('waze');
   renderTrackedOrder();
@@ -1604,7 +1661,21 @@ function renderTrackedOrder() {
 
   ['trSt1', 'trSt2', 'trSt3', 'trSt4'].forEach(id => document.getElementById(id).className = 'step-pill');
   const b = document.getElementById('trStatusBadge');
-  if (o.status === 'PREPARING' || o.status === 'SCHEDULED') {
+  const acceptBanner = document.getElementById('trAcceptWaitBanner');
+  if (acceptBanner) acceptBanner.style.display = o.status === 'AWAITING_ACCEPTANCE' ? 'flex' : 'none';
+  const btBanner = document.getElementById('trBankTransferBanner');
+  if (btBanner) btBanner.style.display = (o.paymentStatus === 'AWAITING_TRANSFER' && currentBankTransfer) ? 'flex' : 'none';
+
+  if (o.status === 'PENDING_PAYMENT') {
+    b.textContent = o.paymentStatus === 'AWAITING_TRANSFER' ? 'Non acceptée — Virement en attente' : 'Non acceptée — Paiement non reçu';
+    b.className = 'pill pill-closed';
+  } else if (o.status === 'AWAITING_ACCEPTANCE') {
+    b.textContent = 'En attente d’acceptation';
+    b.className = 'pill pill-amber';
+  } else if (o.status === 'CANCELLED') {
+    b.textContent = 'Refusée / Annulée';
+    b.className = 'pill pill-closed';
+  } else if (o.status === 'PREPARING' || o.status === 'SCHEDULED') {
     document.getElementById('trSt1').classList.add('active');
     b.textContent = o.status === 'SCHEDULED' ? 'Planifiée' : 'En préparation';
     b.className = 'pill pill-amber';
@@ -1660,7 +1731,9 @@ function renderTrackedOrder() {
   document.getElementById('trLoyRow').style.display = o.loyaltyDiscount > 0 ? 'flex' : 'none';
   document.getElementById('trLoyVal').textContent = '−' + euro(o.loyaltyDiscount);
   document.getElementById('trFee').textContent = o.deliveryFee === 0 ? 'Offert' : euro(o.deliveryFee);
-  document.getElementById('trTotalLabel').textContent = o.paymentStatus === 'CASH_ON_DELIVERY' ? 'À régler en espèces' : 'Total payé';
+  document.getElementById('trTotalLabel').textContent =
+    o.paymentStatus === 'CASH_ON_DELIVERY' ? 'À régler en espèces'
+    : (o.paymentStatus === 'AWAITING_TRANSFER' ? 'Total à virer (RIB)' : 'Total payé');
   document.getElementById('trTotal').textContent = euro(o.total);
   document.getElementById('trPtsEarned').textContent = o.loyaltyPointsEarned > 0 ? `+${o.loyaltyPointsEarned} points fidélité crédités` : '';
   renderChatFeed('trChatFeed', o.messages, 'client');
@@ -1897,13 +1970,18 @@ function renderAdminOrders() {
     return;
   }
   grid.innerHTML = adminOrders.map(o => {
+    const isUnpaidPending = o.status === 'PENDING_PAYMENT' || !['PAID', 'CASH_ON_DELIVERY'].includes(o.paymentStatus);
+    const isWaitingAccept = !isUnpaidPending && o.status === 'AWAITING_ACCEPTANCE';
     const cls = o.status === 'DELIVERED' ? 'done'
       : o.status === 'OUT_FOR_DELIVERY' ? 'out'
       : o.status === 'READY_FOR_PICKUP' ? 'ready'
-      : o.isLate ? 'late' : '';
+      : (isWaitingAccept || isUnpaidPending || o.isLate) ? 'late' : '';
     const badge = o.status === 'DELIVERED' ? '<span class="pill pill-open">Livrée</span>'
+      : o.status === 'CANCELLED' ? '<span class="pill pill-closed">Refusée / Annulée</span>'
       : o.status === 'OUT_FOR_DELIVERY' ? '<span class="pill pill-blue">En livraison</span>'
       : o.status === 'READY_FOR_PICKUP' ? '<span class="pill pill-open">Prête au comptoir</span>'
+      : isUnpaidPending ? '<span class="pill pill-closed">Non acceptée — Virement à vérifier</span>'
+      : isWaitingAccept ? '<span class="pill pill-amber">À ACCEPTER</span>'
       : o.status === 'SCHEDULED' ? '<span class="pill pill-neutral">Planifiée</span>'
       : o.isLate ? '<span class="pill pill-closed">En retard</span>'
       : '<span class="pill pill-amber">En préparation</span>';
@@ -1929,14 +2007,57 @@ function renderAdminOrders() {
           </div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          ${o.paymentStatus === 'AWAITING_REVOLUT' ? `<button class="btn btn-amber btn-sm" onclick="adminConfirmRevolut('${o.id}')">Confirmer Revolut reçu</button>` : ''}
-          <a class="btn btn-ink btn-sm" href="/ticket/${o.id}?token=${encodeURIComponent(token)}" target="_blank">${SVG.printer} Ticket WS</a>
-          ${o.status === 'PREPARING' || o.status === 'SCHEDULED' ? `<button class="btn btn-blue btn-sm" onclick="adminSetStatus('${o.id}','READY_FOR_PICKUP')">Marquer prête</button>` : ''}
-          ${o.status === 'READY_FOR_PICKUP' ? `<button class="btn btn-soft btn-sm" onclick="adminSetStatus('${o.id}','OUT_FOR_DELIVERY')">Parti en livraison</button>` : ''}
-          ${o.status !== 'DELIVERED' ? `<button class="btn btn-brand btn-sm" onclick="adminSetStatus('${o.id}','DELIVERED')">Clôturer</button>` : ''}
+          ${isUnpaidPending && o.status !== 'CANCELLED' ? `
+            <button class="btn btn-brand btn-sm" onclick="adminConfirmRevolut('${o.id}')">Argent reçu → Accepter &amp; imprimer</button>
+            <button class="btn btn-danger-soft btn-sm" onclick="adminRejectOrder('${o.id}')">Refuser / Annuler</button>
+          ` : isWaitingAccept ? `
+            <button class="btn btn-brand btn-sm" style="flex:1;" onclick="adminAcceptOrder('${o.id}')">✓ Accepter &amp; imprimer</button>
+            <button class="btn btn-danger-soft btn-sm" onclick="adminRejectOrder('${o.id}')">✕ Refuser</button>
+          ` : `
+            ${o.status !== 'CANCELLED' ? `<a class="btn btn-ink btn-sm" href="/ticket/${o.id}?token=${encodeURIComponent(token)}" target="_blank">${SVG.printer} Ticket WS</a>` : ''}
+            ${o.status === 'PREPARING' || o.status === 'SCHEDULED' ? `<button class="btn btn-blue btn-sm" onclick="adminSetStatus('${o.id}','READY_FOR_PICKUP')">Marquer prête</button>` : ''}
+            ${o.status === 'READY_FOR_PICKUP' && o.fulfillmentType !== 'pickup' ? `<button class="btn btn-soft btn-sm" onclick="adminSetStatus('${o.id}','OUT_FOR_DELIVERY')">Parti en livraison</button>` : ''}
+            ${o.status !== 'DELIVERED' && o.status !== 'CANCELLED' ? `<button class="btn btn-brand btn-sm" onclick="adminSetStatus('${o.id}','DELIVERED')">Clôturer</button>` : ''}
+          `}
         </div>
       </div>`;
   }).join('');
+}
+
+function silenceOrderAlarm(orderId) {
+  unackedOrderIds.delete(orderId);
+  if (unackedOrderIds.size === 0) {
+    stopContinuousRing();
+    document.getElementById('newOrderAlert')?.classList.remove('show');
+  }
+}
+
+async function adminAcceptOrder(id) {
+  try {
+    const r = await api(`/api/admin/orders/${id}/accept`, { method: 'POST' });
+    silenceOrderAlarm(id);
+    if (r.order) {
+      adminOrders = adminOrders.map(o => o.id === id ? r.order : o);
+      renderAdminOrders();
+      showToast(`Commande ${r.order.orderNumber} acceptée et envoyée en cuisine.`);
+      if (r.order.status === 'PREPARING' && adminStore?.printer?.mode === 'browser_auto' && adminStore?.printer?.autoPrint) {
+        window.open(`/ticket/${r.order.id}?autoprint=1&token=${encodeURIComponent(token)}`, '_blank', 'width=420,height=720');
+      }
+    }
+  } catch (err) { showToast(err.message); }
+}
+
+async function adminRejectOrder(id) {
+  if (!confirm('Refuser et annuler cette commande ?')) return;
+  try {
+    const r = await api(`/api/admin/orders/${id}/reject`, { method: 'POST' });
+    silenceOrderAlarm(id);
+    if (r.order) {
+      adminOrders = adminOrders.map(o => o.id === id ? r.order : o);
+      renderAdminOrders();
+      showToast(`Commande ${r.order.orderNumber} refusée.`);
+    }
+  } catch (err) { showToast(err.message); }
 }
 
 async function adminSetStatus(id, status) {
@@ -1956,8 +2077,9 @@ async function adminSetStatus(id, status) {
 async function adminConfirmRevolut(id) {
   try {
     await api(`/api/admin/orders/${id}/confirm-payment`, { method: 'POST' });
+    silenceOrderAlarm(id);
     await loadAdminState();
-    showToast('Paiement Revolut confirmé et envoyé en cuisine.');
+    showToast('Virement confirmé, commande acceptée et envoyée en cuisine.');
   } catch (err) { showToast(err.message); }
 }
 
@@ -2385,28 +2507,26 @@ async function adminUnbanIp(ip) {
   showToast('IP débloquée.');
 }
 
-// --- RÉGLAGES & REVOLUT ---
+// --- RÉGLAGES & BANQUE (SUMUP / RIB / VISA / ZONES / VALIDATION MANUELLE) ---
 function togglePayProviderFields() {
   const p = document.getElementById('asPayProvider')?.value;
-  ['revolut_me', 'revolut_merchant', 'stripe'].forEach(k => {
+  const allowRib = document.getElementById('asAllowBankTransfer')?.checked;
+  const ribBox = document.getElementById('payBox-bank_rib');
+  if (ribBox) ribBox.style.display = (p === 'bank_rib' || allowRib) ? 'block' : 'none';
+  ['sumup', 'stripe'].forEach(k => {
     const el = document.getElementById('payBox-' + k);
     if (el) el.style.display = p === k ? 'block' : 'none';
   });
-  updateRevTagPreview();
-}
-
-function updateRevTagPreview() {
-  const el = document.getElementById('revTagPreview');
-  const raw = (document.getElementById('asRevTag')?.value || '').replace(/^https?:\/\/(www\.)?revolut\.me\//i, '').replace(/^@/, '').trim();
-  if (!el) return;
-  el.textContent = raw ? `Lien de paiement client : https://revolut.me/${raw}` : '';
 }
 
 function fillAdminSettings() {
   document.getElementById('asName').value = adminStore.restaurantName || '';
   document.getElementById('asPhone').value = adminStore.phone || '';
-  document.getElementById('asFee').value = adminStore.deliveryFee ?? 5;
+  document.getElementById('asFee').value = adminStore.deliveryFee ?? 0;
   document.getElementById('asLate').value = adminStore.prepMinutesBeforeLate ?? 15;
+  const ma = document.getElementById('asManualAccept');
+  if (ma) ma.checked = !adminStore.autoAcceptOrders;
+
   const n = adminStore.notifications || {};
   document.getElementById('asRingtone').value = n.ringtone || 'uber_pro';
   const vol = typeof n.soundVolume === 'number' ? n.soundVolume : 1.0;
@@ -2421,22 +2541,35 @@ function fillAdminSettings() {
   document.getElementById('asTgChatId').value = n.telegramChatId || '';
   updateBrowserNotifState();
 
-  document.getElementById('asPayProvider').value = adminStore.paymentProvider || 'test';
+  const provVal = ['test', 'sumup', 'bank_rib', 'stripe'].includes(adminStore.paymentProvider) ? adminStore.paymentProvider : 'test';
+  document.getElementById('asPayProvider').value = provVal;
   const ac = document.getElementById('asAllowCash'); if (ac) ac.checked = adminStore.allowCashPayment !== false;
+  const abt = document.getElementById('asAllowBankTransfer'); if (abt) abt.checked = Boolean(adminStore.allowBankTransfer);
   const cc = document.getElementById('asClickCollect'); if (cc) cc.checked = adminStore.clickAndCollectEnabled !== false;
   const ly = document.getElementById('asLoyalty'); if (ly) ly.checked = adminStore.loyaltyEnabled !== false;
-  const zs = adminStore.deliveryZones || [{ maxKm: 3, fee: 3.5 }, { maxKm: 7, fee: 5 }, { maxKm: 12, fee: 7 }];
+
+  const zs = adminStore.deliveryZones || [{ maxKm: 3, fee: 0 }, { maxKm: 7, fee: 0 }, { maxKm: 12, fee: 0 }];
   if (document.getElementById('z1Km')) {
-    document.getElementById('z1Km').value = zs[0]?.maxKm ?? 3; document.getElementById('z1Fee').value = zs[0]?.fee ?? 3.5;
-    document.getElementById('z2Km').value = zs[1]?.maxKm ?? 7; document.getElementById('z2Fee').value = zs[1]?.fee ?? 5;
-    document.getElementById('z3Km').value = zs[2]?.maxKm ?? 12; document.getElementById('z3Fee').value = zs[2]?.fee ?? 7;
+    document.getElementById('z1Km').value = zs[0]?.maxKm ?? 3; document.getElementById('z1Fee').value = zs[0]?.fee ?? 0;
+    document.getElementById('z2Km').value = zs[1]?.maxKm ?? 7; document.getElementById('z2Fee').value = zs[1]?.fee ?? 0;
+    document.getElementById('z3Km').value = zs[2]?.maxKm ?? 12; document.getElementById('z3Fee').value = zs[2]?.fee ?? 0;
   }
-  document.getElementById('asRevName').value = adminStore.revolutAccountName || 'Original’s Metz';
-  document.getElementById('asRevTag').value = adminStore.revolutMeTag || '';
-  document.getElementById('asRevIban').value = adminStore.revolutIban || '';
-  document.getElementById('asRevKey').value = '';
-  document.getElementById('asRevKey').placeholder = adminStore.revolutMerchantConfigured ? `Configurée (${adminStore.revolutKeyMasked})` : 'sk_...';
-  document.getElementById('asRevSandbox').checked = adminStore.revolutSandbox !== false;
+
+  document.getElementById('asSumupMerchant').value = adminStore.sumupMerchantCode || '';
+  document.getElementById('asSumupKey').value = '';
+  document.getElementById('asSumupKey').placeholder = adminStore.sumupConfigured ? `Clé chiffrée (${adminStore.sumupKeyMasked})` : 'sup_sk_...';
+  const sks = document.getElementById('sumupKeyStatus');
+  if (sks) sks.textContent = adminStore.sumupConfigured ? `SumUp prêt — clé chiffrée AES-256 (${adminStore.sumupKeyMasked})` : '';
+
+  document.getElementById('asBankHolder').value = adminStore.bankHolderName || 'Original’s Metz';
+  document.getElementById('asBankName').value = adminStore.bankName || '';
+  document.getElementById('asBankIban').value = '';
+  document.getElementById('asBankIban').placeholder = adminStore.bankRibConfigured ? `RIB chiffré (${adminStore.bankIbanMasked})` : 'Ex : FR76 3000 6000 0112 3456 7890 189';
+  const bis = document.getElementById('bankIbanStatus');
+  if (bis) bis.textContent = adminStore.bankRibConfigured ? `Enregistré en coffre-fort AES-256 : ${adminStore.bankIbanMasked}` : '';
+  document.getElementById('asBankBic').value = adminStore.bankBic || '';
+  document.getElementById('asBankVisaNote').value = adminStore.bankVisaPayoutNote || '';
+
   document.getElementById('asStripe').value = '';
   document.getElementById('asStripe').placeholder = adminStore.stripeConfigured ? `Configurée (${adminStore.stripeKeyMasked})` : 'sk_test_... ou sk_live_...';
   togglePayProviderFields();
@@ -2447,15 +2580,24 @@ function fillAdminSettings() {
   document.getElementById('asPrintWin').value = adminStore.printer?.windowsPrinterName || '';
 }
 
+function readNumField(id, fallback = 0) {
+  const n = Number(document.getElementById(id)?.value);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
 async function adminSaveSettings() {
   try {
+    const z1Km = readNumField('z1Km', 3) || 3;
+    const z2Km = readNumField('z2Km', 7) || 7;
+    const z3Km = readNumField('z3Km', 12) || 12;
     const r = await api('/api/admin/store', {
       method: 'PUT',
       body: JSON.stringify({
         restaurantName: document.getElementById('asName').value,
         phone: document.getElementById('asPhone').value,
-        deliveryFee: Number(document.getElementById('asFee').value),
-        prepMinutesBeforeLate: Number(document.getElementById('asLate').value),
+        deliveryFee: readNumField('asFee', 0),
+        prepMinutesBeforeLate: Number(document.getElementById('asLate').value) || 15,
+        autoAcceptOrders: !(document.getElementById('asManualAccept')?.checked !== false),
         notifications: {
           ringtone: document.getElementById('asRingtone').value,
           soundVolume: Number(document.getElementById('asVolume').value),
@@ -2467,18 +2609,21 @@ async function adminSaveSettings() {
         },
         paymentProvider: document.getElementById('asPayProvider').value,
         allowCashPayment: document.getElementById('asAllowCash')?.checked !== false,
+        allowBankTransfer: Boolean(document.getElementById('asAllowBankTransfer')?.checked),
         clickAndCollectEnabled: document.getElementById('asClickCollect')?.checked !== false,
         loyaltyEnabled: document.getElementById('asLoyalty')?.checked !== false,
         deliveryZones: [
-          { id: 'z1', name: `Metz Proche (0 – ${Number(document.getElementById('z1Km')?.value || 3)} km)`, maxKm: Number(document.getElementById('z1Km')?.value || 3), fee: Number(document.getElementById('z1Fee')?.value || 3.5) },
-          { id: 'z2', name: `Metz Agglo (${Number(document.getElementById('z1Km')?.value || 3)} – ${Number(document.getElementById('z2Km')?.value || 7)} km)`, maxKm: Number(document.getElementById('z2Km')?.value || 7), fee: Number(document.getElementById('z2Fee')?.value || 5) },
-          { id: 'z3', name: `Périphérie (${Number(document.getElementById('z2Km')?.value || 7)} – ${Number(document.getElementById('z3Km')?.value || 12)} km)`, maxKm: Number(document.getElementById('z3Km')?.value || 12), fee: Number(document.getElementById('z3Fee')?.value || 7) }
+          { id: 'z1', name: `Metz Proche (0 – ${z1Km} km)`, maxKm: z1Km, fee: readNumField('z1Fee', 0) },
+          { id: 'z2', name: `Metz Agglo (${z1Km} – ${z2Km} km)`, maxKm: z2Km, fee: readNumField('z2Fee', 0) },
+          { id: 'z3', name: `Périphérie (${z2Km} – ${z3Km} km)`, maxKm: z3Km, fee: readNumField('z3Fee', 0) }
         ],
-        revolutAccountName: document.getElementById('asRevName').value.trim(),
-        revolutMeTag: document.getElementById('asRevTag').value.trim(),
-        revolutIban: document.getElementById('asRevIban').value.trim(),
-        revolutSecretKey: document.getElementById('asRevKey').value.trim(),
-        revolutSandbox: document.getElementById('asRevSandbox').checked,
+        sumupMerchantCode: document.getElementById('asSumupMerchant').value.trim(),
+        sumupApiKey: document.getElementById('asSumupKey').value.trim(),
+        bankHolderName: document.getElementById('asBankHolder').value.trim(),
+        bankName: document.getElementById('asBankName').value.trim(),
+        bankIban: document.getElementById('asBankIban').value.trim(),
+        bankBic: document.getElementById('asBankBic').value.trim(),
+        bankVisaPayoutNote: document.getElementById('asBankVisaNote').value.trim(),
         stripeSecretKey: document.getElementById('asStripe').value.trim(),
         printer: {
           mode: document.getElementById('asPrintMode').value,
@@ -2489,9 +2634,9 @@ async function adminSaveSettings() {
       })
     });
     adminStore = r.store;
+    fillAdminSettings();
     renderAdminStoreBar();
-    updateRevTagPreview();
-    showToast('Configuration enregistrée.');
+    showToast('Configuration SumUp, banque & boutique enregistrée (chiffrée AES-256).');
   } catch (err) { showToast(err.message); }
 }
 
@@ -2698,6 +2843,18 @@ function connectRoleSSE(roleChannel) {
   if (roleSSE) roleSSE.close();
   roleSSE = new EventSource(`/api/events?channels=${roleChannel}&token=${encodeURIComponent(token)}`);
   if (roleChannel === 'admin') {
+    roleSSE.addEventListener('order_pending_payment', e => {
+      const { order, notification, unreadNotifications: uc, users: updatedUsers } = JSON.parse(e.data);
+      adminOrders = [order, ...adminOrders.filter(o => o.id !== order.id)];
+      if (updatedUsers) { adminUsers = updatedUsers; renderAdminUsers(); }
+      if (notification) {
+        adminNotifications = [notification, ...adminNotifications.filter(n => n.id !== notification.id)];
+        unreadNotifications = uc ?? (unreadNotifications + 1);
+        renderAdminNotifications();
+      }
+      renderAdminOrders();
+      showToast(`Virement RIB en attente (${order.orderNumber}) — non acceptée tant que l’argent n’est pas vérifié.`);
+    });
     roleSSE.addEventListener('order_new', e => {
       const { order, stats, notification, unreadNotifications: uc, users: updatedUsers } = JSON.parse(e.data);
       adminOrders = [order, ...adminOrders.filter(o => o.id !== order.id)];
@@ -2710,8 +2867,11 @@ function connectRoleSSE(roleChannel) {
       }
       renderAdminOrders();
       triggerNewOrderAlert(order);
-      showToast(`Nouvelle commande ${order.orderNumber} (${euro(order.total)})`);
-      if (adminStore?.printer?.mode === 'browser_auto' && adminStore?.printer?.autoPrint) {
+      showToast(order.status === 'AWAITING_ACCEPTANCE'
+        ? `Nouvelle commande À ACCEPTER : ${order.orderNumber} (${euro(order.total)})`
+        : `Nouvelle commande ${order.orderNumber} (${euro(order.total)})`);
+      // N'imprime JAMAIS avant acceptation manuelle !
+      if (order.status === 'PREPARING' && adminStore?.printer?.mode === 'browser_auto' && adminStore?.printer?.autoPrint) {
         window.open(`/ticket/${order.id}?autoprint=1&token=${encodeURIComponent(token)}`, '_blank', 'width=420,height=720');
       }
     });
@@ -2797,6 +2957,21 @@ function connectOrderSSE(orderId) {
     if (trackedOrder && trackedOrder.id === o.id) {
       trackedOrder = o; renderTrackedOrder();
       playChime(); showToast('Commande livrée. Bon appétit.');
+    }
+  });
+  orderSSE.addEventListener('order_accepted', e => {
+    const o = JSON.parse(e.data).order;
+    if (trackedOrder && trackedOrder.id === o.id) {
+      trackedOrder = o; renderTrackedOrder();
+      playChime();
+      showToast('Bonne nouvelle : votre commande a été acceptée par Original’s !');
+    }
+  });
+  orderSSE.addEventListener('order_rejected', e => {
+    const o = JSON.parse(e.data).order;
+    if (trackedOrder && trackedOrder.id === o.id) {
+      trackedOrder = o; renderTrackedOrder();
+      showToast('Votre commande a été refusée par le restaurant.');
     }
   });
   orderSSE.addEventListener('order_updated', e => {

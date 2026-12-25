@@ -201,6 +201,19 @@
             <div id="trSt3" class="step-pill">3. En route</div>
             <div id="trSt4" class="step-pill">4. Livrée</div>
           </div>
+          <div id="trAcceptWaitBanner" class="eta-strip" style="display:none;background:var(--amber-soft);color:var(--amber);border:1px solid rgba(180,83,9,0.28);">
+            <div>
+              <strong>En attente de validation du restaurant</strong>
+              <div style="font-size:12px;margin-top:2px;">Votre commande a bien été transmise à Original’s. Vous serez prévenu en direct dès son acceptation.</div>
+            </div>
+          </div>
+          <div id="trBankTransferBanner" class="eta-strip" style="display:none;background:var(--amber-soft);color:var(--amber);border:1px solid rgba(180,83,9,0.28);">
+            <div>
+              <strong>Virement bancaire (RIB) en attente de vérification</strong>
+              <div style="font-size:12px;margin-top:2px;">Effectuez votre virement avec la référence pour que le restaurant accepte votre commande.</div>
+            </div>
+            <button type="button" class="btn btn-amber btn-sm" onclick="openBankTransferModal()">Voir le RIB / IBAN</button>
+          </div>
           <div id="trDriverStrip" class="eta-strip" style="display:none;">
             <div>
               <strong id="trDriverName">Votre livreur est en route</strong>
@@ -295,7 +308,7 @@
       <button id="tabBtnMenu" class="tab-btn" onclick="switchAdminTab('menu',this)">Menu &amp; Photos</button>
       <button id="tabBtnPolls" class="tab-btn" onclick="switchAdminTab('polls',this)">Avis privés (<span id="admRevBadge">0</span>) &amp; Sondages</button>
       <button id="tabBtnSecurity" class="tab-btn" onclick="switchAdminTab('security',this)">Anti-Cheat (<span id="admSecBadge">0</span>)</button>
-      <button id="tabBtnSettings" class="tab-btn" onclick="switchAdminTab('settings',this)">Réglages &amp; Zones</button>
+      <button id="tabBtnSettings" class="tab-btn" onclick="switchAdminTab('settings',this)">Réglages, Banque &amp; Zones</button>
     </div>
 
     <div id="admTab-orders"><div id="admOrdersGrid" class="orders-grid"></div></div>
@@ -422,45 +435,71 @@
 
     <div id="admTab-settings" style="display:none;">
       <div class="panel" style="max-width:760px;">
-        <h3>Configuration Boutique, Zones Metz, Revolut, Son &amp; Imprimante</h3>
+        <h3>Configuration Boutique, Banque (SumUp / RIB / Visa), Zones Metz, Son &amp; Imprimante</h3>
         <label>Nom du restaurant</label><input id="asName" type="text" />
         <label>Téléphone</label><input id="asPhone" type="text" />
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-          <div><label>Livraison par défaut (€)</label><input id="asFee" type="number" step="0.1" /></div>
+          <div><label>Livraison par défaut (€)</label><input id="asFee" type="number" min="0" step="0.1" /></div>
           <div><label>Alarme retard (min)</label><input id="asLate" type="number" min="1" /></div>
         </div>
-        <div class="toggle-row" style="margin-top:8px;"><span>Activer le Click &amp; Collect (retrait sur place 0 €)</span><label class="switch"><input id="asClickCollect" type="checkbox" checked /><span class="slider"></span></label></div>
+        <div class="toggle-row" style="margin-top:8px;"><span><strong>Validation manuelle des commandes</strong> (activée = vous cliquez Accepter / Refuser)</span><label class="switch"><input id="asManualAccept" type="checkbox" checked /><span class="slider"></span></label></div>
+        <div class="toggle-row"><span>Activer le Click &amp; Collect (retrait sur place 0 €)</span><label class="switch"><input id="asClickCollect" type="checkbox" checked /><span class="slider"></span></label></div>
         <div class="toggle-row"><span>Activer le Programme Fidélité (10 pts / €)</span><label class="switch"><input id="asLoyalty" type="checkbox" checked /><span class="slider"></span></label></div>
-        <div class="toggle-row"><span>Autoriser le paiement en espèces</span><label class="switch"><input id="asAllowCash" type="checkbox" checked /><span class="slider"></span></label></div>
 
         <hr style="border-color:var(--border);margin:16px 0;" />
-        <h4 style="font-size:14.5px;margin-bottom:6px;">Zones de livraison Metz (calcul automatique par distance)</h4>
+        <h4 style="font-size:14.5px;margin-bottom:6px;">Zones de livraison Metz (mettez 0 pour livraison offerte)</h4>
         <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
-          <div><label>Zone 1 (&le; km)</label><input id="z1Km" type="number" step="0.5" value="3" /><label>Tarif Z1 (€)</label><input id="z1Fee" type="number" step="0.5" value="3.5" /></div>
-          <div><label>Zone 2 (&le; km)</label><input id="z2Km" type="number" step="0.5" value="7" /><label>Tarif Z2 (€)</label><input id="z2Fee" type="number" step="0.5" value="5" /></div>
-          <div><label>Zone 3 (&le; km max)</label><input id="z3Km" type="number" step="0.5" value="12" /><label>Tarif Z3 (€)</label><input id="z3Fee" type="number" step="0.5" value="7" /></div>
+          <div><label>Zone 1 (&le; km)</label><input id="z1Km" type="number" step="0.5" value="3" /><label>Tarif Z1 (€)</label><input id="z1Fee" type="number" min="0" step="0.5" value="0" /></div>
+          <div><label>Zone 2 (&le; km)</label><input id="z2Km" type="number" step="0.5" value="7" /><label>Tarif Z2 (€)</label><input id="z2Fee" type="number" min="0" step="0.5" value="0" /></div>
+          <div><label>Zone 3 (&le; km max)</label><input id="z3Km" type="number" step="0.5" value="12" /><label>Tarif Z3 (€)</label><input id="z3Fee" type="number" min="0" step="0.5" value="0" /></div>
         </div>
 
         <hr style="border-color:var(--border);margin:16px 0;" />
-        <h4 style="font-size:14.5px;margin-bottom:6px;">Encaissement en ligne (Revolut / Stripe)</h4>
+        <h4 style="font-size:14.5px;margin-bottom:6px;">Compte de réception de l’argent (SumUp / RIB Bancaire / Visa / Espèces)</h4>
+        <div style="background:rgba(21,128,61,0.08);border:1px solid rgba(21,128,61,0.25);color:var(--brand-dark);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.5;margin-bottom:10px;">
+          <strong>Sécurité bancaire active :</strong> votre clé API SumUp, votre RIB / IBAN, votre BIC et vos clés sont chiffrés en <strong>AES-256-GCM</strong> en base et vérifiés selon la norme <strong>ISO 13616 (MOD-97)</strong>. Aucune commande en ligne n’est acceptée tant que l’argent n’a pas été versé.
+        </div>
+        <label>Mode d’encaissement principal en ligne</label>
         <select id="asPayProvider" onchange="togglePayProviderFields()" oninput="togglePayProviderFields()">
           <option value="test">Mode Test gratuit (0 € prélevé)</option>
-          <option value="revolut_me">Mon compte Revolut (Revtag @... et/ou IBAN)</option>
-          <option value="revolut_merchant">Revolut Business (API Merchant)</option>
-          <option value="stripe">Stripe Checkout (viré sur IBAN Revolut)</option>
+          <option value="sumup">SumUp (Carte Visa / Mastercard / Apple Pay → compte SumUp ou RIB)</option>
+          <option value="bank_rib">Virement Bancaire direct sur mon RIB / IBAN (toutes banques FR/UE)</option>
+          <option value="stripe">Stripe Checkout (Carte Visa / Apple Pay → RIB ou Carte Visa)</option>
         </select>
-        <div id="payBox-revolut_me" style="display:none;background:var(--surface-2);padding:12px;border-radius:10px;margin-top:8px;">
-          <label style="margin-top:0;">Nom du titulaire Revolut</label><input id="asRevName" type="text" />
-          <label>Votre Revtag Revolut</label><input id="asRevTag" type="text" placeholder="Ex : originalsmetz" oninput="updateRevTagPreview()" />
-          <div id="revTagPreview" style="font-size:12px;color:var(--brand-dark);font-weight:600;margin-top:4px;"></div>
-          <label>Votre IBAN Revolut</label><input id="asRevIban" type="text" placeholder="FR76..." />
+        <div class="toggle-row" style="margin-top:6px;"><span>Autoriser le paiement en espèces</span><label class="switch"><input id="asAllowCash" type="checkbox" checked /><span class="slider"></span></label></div>
+        <div class="toggle-row"><span>Autoriser aussi le virement bancaire (RIB / IBAN) en option client</span><label class="switch"><input id="asAllowBankTransfer" type="checkbox" onchange="togglePayProviderFields()" /><span class="slider"></span></label></div>
+
+        <div id="payBox-sumup" style="display:none;background:var(--surface-2);padding:14px;border-radius:12px;margin-top:10px;border:1px solid var(--border);">
+          <div style="font-weight:700;font-size:13.5px;margin-bottom:6px;">Encaissement SumUp (3D Secure PCI-DSS — Visa / Mastercard / Apple Pay)</div>
+          <label style="margin-top:0;">Code Marchand SumUp (ex : MH4H92C7)</label>
+          <input id="asSumupMerchant" type="text" autocomplete="off" placeholder="Ex : MH4H92C7" />
+          <label>Clé API Secrète SumUp (sup_sk_... — chiffrée AES-256-GCM)</label>
+          <input id="asSumupKey" type="password" autocomplete="off" placeholder="sup_sk_..." />
+          <div id="sumupKeyStatus" style="font-size:11.5px;color:var(--brand-dark);font-weight:600;margin-top:4px;"></div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:6px;line-height:1.5;">
+            1. Sur <strong>me.sumup.com</strong> → Profil : copiez votre <strong>Code marchand</strong>.<br/>
+            2. Sur <strong>me.sumup.com/settings/api-keys</strong> : créez une <strong>Clé API</strong> (<code>sup_sk_...</code>) et collez-la ici.<br/>
+            3. Les paiements arrivent sur votre compte SumUp (ou votre RIB lié dans SumUp).
+          </div>
         </div>
-        <div id="payBox-revolut_merchant" style="display:none;background:var(--surface-2);padding:12px;border-radius:10px;margin-top:8px;">
-          <label style="margin-top:0;">Clé API Revolut Business</label><input id="asRevKey" type="password" placeholder="sk_..." />
-          <label style="display:flex;align-items:center;gap:8px;margin-top:8px;"><input id="asRevSandbox" type="checkbox" style="width:auto;" /> Sandbox</label>
+
+        <div id="payBox-bank_rib" style="display:none;background:var(--surface-2);padding:14px;border-radius:12px;margin-top:10px;border:1px solid var(--border);">
+          <div style="font-weight:700;font-size:13.5px;margin-bottom:8px;">Mon Compte Bancaire (RIB / IBAN — toutes banques)</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div><label style="margin-top:0;">Titulaire du compte / Société</label><input id="asBankHolder" type="text" placeholder="Ex : Original’s Metz" /></div>
+            <div><label style="margin-top:0;">Nom de votre banque</label><input id="asBankName" type="text" placeholder="Ex : SumUp, BNP, Crédit Agricole, SG..." /></div>
+          </div>
+          <label>IBAN / RIB (validé MOD-97 &amp; chiffré AES-256-GCM)</label>
+          <input id="asBankIban" type="text" autocomplete="off" placeholder="Ex : FR76 3000 6000 0112 3456 7890 189" />
+          <div id="bankIbanStatus" style="font-size:11.5px;color:var(--brand-dark);font-weight:600;margin-top:4px;"></div>
+          <label>Code BIC / SWIFT (optionnel, 8 ou 11 caractères)</label>
+          <input id="asBankBic" type="text" autocomplete="off" placeholder="Ex : BNPAFRPPXXX" />
         </div>
-        <div id="payBox-stripe" style="display:none;background:var(--surface-2);padding:12px;border-radius:10px;margin-top:8px;">
-          <label style="margin-top:0;">Clé secrète Stripe</label><input id="asStripe" type="password" placeholder="sk_..." />
+
+        <div id="payBox-stripe" style="display:none;background:var(--surface-2);padding:14px;border-radius:12px;margin-top:10px;border:1px solid var(--border);">
+          <div style="font-weight:700;font-size:13.5px;margin-bottom:6px;">Encaissement Stripe (3D Secure PCI-DSS — Visa / Mastercard / Apple Pay)</div>
+          <label style="margin-top:0;">Clé secrète Stripe (sk_test_... ou sk_live_...)</label><input id="asStripe" type="password" autocomplete="off" placeholder="sk_..." />
+          <label>Mémo compte de versement lié dans Stripe (RIB ou Carte Visa)</label><input id="asBankVisaNote" type="text" placeholder="Ex : Viré vers RIB BNP ou Carte Visa Instant Payout" />
         </div>
 
         <hr style="border-color:var(--border);margin:16px 0;" />
@@ -701,8 +740,9 @@
       <label>Moyen de paiement</label>
       <div class="pay-grid">
         <div class="pay-opt active" data-pm="apple_pay" onclick="pickPay(this)">Apple Pay</div>
-        <div class="pay-opt" data-pm="visa" onclick="pickPay(this)">Carte / Visa</div>
-        <div class="pay-opt" data-pm="revolut" onclick="pickPay(this)">Revolut</div>
+        <div class="pay-opt" data-pm="visa" onclick="pickPay(this)">Carte Visa / CB</div>
+        <div class="pay-opt" data-pm="sumup" onclick="pickPay(this)">SumUp</div>
+        <div class="pay-opt" id="payOptBankRib" data-pm="bank_rib" onclick="pickPay(this)" style="display:none;">Virement RIB</div>
         <div class="pay-opt" id="payOptCash" data-pm="cash" onclick="pickPay(this)">Espèces</div>
       </div>
       <div id="cashChangeWrap" style="display:none;background:var(--surface-2);padding:10px 12px;border-radius:10px;margin-bottom:12px;">
@@ -853,6 +893,46 @@
     </div>
   </div>
 
-  <script src="/app.js?v=20"></script>
+  <!-- Modal Virement Bancaire RIB / IBAN -->
+  <div id="bankTransferModal" class="overlay">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Paiement par virement bancaire (RIB)</h3>
+        <button class="close-x" onclick="closeModal('bankTransferModal')">&times;</button>
+      </div>
+      <div style="background:rgba(21,128,61,0.08);border:1px solid rgba(21,128,61,0.25);color:var(--brand-dark);border-radius:10px;padding:10px 12px;font-size:12px;margin-bottom:12px;">
+        Effectuez un <strong>virement instantané</strong> depuis votre application bancaire en indiquant la référence ci-dessous. Votre commande sera acceptée dès réception.
+      </div>
+      <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:12px;font-size:13px;line-height:1.65;">
+        <div><span style="color:var(--muted);">Titulaire :</span> <strong id="btHolder"></strong></div>
+        <div id="btBankRow"><span style="color:var(--muted);">Banque :</span> <strong id="btBankName"></strong></div>
+        <div><span style="color:var(--muted);">Montant exact :</span> <strong id="btAmount" style="color:var(--brand-dark);font-size:15px;"></strong></div>
+        <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);">
+          <div style="font-size:11.5px;color:var(--muted);">IBAN / RIB</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:3px;">
+            <code id="btIban" style="font-size:13px;font-weight:700;word-break:break-all;"></code>
+            <button type="button" class="btn btn-ink btn-sm" onclick="copyBankField('btIban','IBAN')">Copier</button>
+          </div>
+        </div>
+        <div id="btBicRow" style="margin-top:8px;">
+          <div style="font-size:11.5px;color:var(--muted);">Code BIC / SWIFT</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:3px;">
+            <code id="btBic" style="font-size:13px;font-weight:700;"></code>
+            <button type="button" class="btn btn-soft btn-sm" onclick="copyBankField('btBic','BIC')">Copier</button>
+          </div>
+        </div>
+        <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);">
+          <div style="font-size:11.5px;color:var(--muted);">Référence obligatoire à mettre dans le motif</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:3px;">
+            <code id="btRef" style="font-size:15px;font-weight:800;color:var(--amber);"></code>
+            <button type="button" class="btn btn-amber btn-sm" onclick="copyBankField('btRef','Référence')">Copier</button>
+          </div>
+        </div>
+      </div>
+      <button class="btn btn-brand" style="width:100%;margin-top:14px;padding:12px;" onclick="closeModal('bankTransferModal')">J’ai noté le RIB → Suivre ma commande</button>
+    </div>
+  </div>
+
+  <script src="/app.js?v=21"></script>
 </body>
 </html>

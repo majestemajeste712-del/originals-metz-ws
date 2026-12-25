@@ -174,15 +174,17 @@ async function dispatchOrderToKitchen(order, baseUrl) {
   const store = await db.getStore();
   const driverScanUrl = `${baseUrl}/?ticket=${order.ticketQrToken}`;
   let printResult = { printed: false };
+  // N'imprime JAMAIS avant acceptation manuelle (status === 'PREPARING')
   if (order.status === 'PREPARING' && store.printer?.autoPrint) {
     printResult = await printer.printKitchenTicket(order, driverScanUrl);
   }
   const fresh = await db.getOrderById(order.id);
   const enriched = await enrichOrderWithQr(fresh, baseUrl);
   const summary = notifier.buildOrderSummary(fresh);
+  const isWaitingAccept = fresh.status === 'AWAITING_ACCEPTANCE';
   const notif = await db.addAdminNotification({
     type: 'order',
-    title: summary.title,
+    title: isWaitingAccept ? `À ACCEPTER : ${summary.title}` : summary.title,
     body: `${fresh.customerName} (${fresh.customerPhone}) • ${(fresh.items || []).map(i => `${i.qty}x ${i.name}`).join(', ')}`,
     orderId: fresh.id
   });
@@ -194,7 +196,7 @@ async function dispatchOrderToKitchen(order, baseUrl) {
     unreadNotifications: await db.getUnreadNotificationCount(),
     users: await db.getAllUsersWithStats()
   });
-  if (fresh.status === 'PREPARING') {
+  if (fresh.status === 'PREPARING' && fresh.fulfillmentType !== 'pickup') {
     realtime.emit('driver', 'order_new', { order: fresh });
   }
   realtime.emit(`order:${fresh.id}`, 'order_updated', { order: enriched });
@@ -417,67 +419,88 @@ app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.
       return res.status(201).json({ ...result, loyalty: await db.getUserLoyalty(req.user.id) });
     }
 
-    if (provider === 'revolut_merchant' && store.revolutSecretKey) {
-      const pendingOrder = await db.createOrder({ ...commonOpts, paymentMethod: 'revolut_checkout', paymentStatus: 'PENDING' });
-      const revApiBase = store.revolutSandbox ? 'https://sandbox-merchant.revolut.com' : 'https://merchant.revolut.com';
-      const revRes = await fetch(`${revApiBase}/api/orders`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${store.revolutSecretKey}`,
-          'Content-Type': 'application/json',
-          'Revolut-Api-Version': '2024-09-01'
-        },
-        body: JSON.stringify({
-          amount: Math.round(pendingOrder.total * 100),
-          currency: 'EUR',
-          merchant_order_ext_ref: pendingOrder.orderNumber,
-          description: `Commande ${pendingOrder.orderNumber} - ${store.restaurantName}`,
-          redirect_url: `${baseUrl}/api/revolut/success?order_id=${pendingOrder.id}`
-        }),
-        signal: AbortSignal.timeout(8000)
-      });
-      const revData = await revRes.json();
-      if (!revRes.ok || !revData.checkout_url) {
-        return res.status(400).json({ error: revData.message || 'Erreur API Revolut Business.' });
+    // MODE VIREMENT BANCAIRE DIRECT SUR RIB / IBAN (NON acceptée tant que l'argent n'est pas vérifié)
+    if (paymentMethod === 'bank_rib' || provider === 'bank_rib') {
+      if (!store.bankIban) {
+        return res.status(400).json({ error: 'Le RIB / IBAN bancaire du restaurant n’est pas encore configuré.' });
       }
-      await db.updateOrderFields(pendingOrder.id, { stripeSessionId: revData.id });
-      return res.json({ checkoutUrl: revData.checkout_url, orderId: pendingOrder.id });
-    }
-
-    if (provider === 'revolut_me' && (store.revolutMeTag || store.revolutIban)) {
-      const revOrder = await db.createOrder({
+      if (paymentMethod === 'bank_rib' && provider !== 'bank_rib' && !store.allowBankTransfer) {
+        return res.status(400).json({ error: 'Le paiement par virement bancaire (RIB) est désactivé.' });
+      }
+      const transferOrder = await db.createOrder({
         ...commonOpts,
-        paymentMethod: store.revolutMeTag ? 'revolut.me' : 'virement revolut',
-        paymentStatus: 'AWAITING_REVOLUT'
+        paymentMethod: 'virement bancaire (RIB)',
+        paymentStatus: 'AWAITING_TRANSFER'
       });
-      const cents = Math.round(revOrder.total * 100);
-      const revolutPayUrl = store.revolutMeTag
-        ? `https://revolut.me/${encodeURIComponent(store.revolutMeTag)}/${cents}eur/${encodeURIComponent('Commande ' + revOrder.orderNumber)}`
-        : null;
-      const enriched = await enrichOrderWithQr(revOrder, baseUrl);
+      const enriched = await enrichOrderWithQr(transferOrder, baseUrl);
       const notif = await db.addAdminNotification({
         type: 'order',
-        title: `Commande Revolut ${revOrder.orderNumber} — ${revOrder.total.toFixed(2).replace('.', ',')} €`,
-        body: `${revOrder.customerName} (${revOrder.customerPhone}) • En attente confirmation Revolut`,
-        orderId: revOrder.id
+        title: `Virement RIB en attente ${transferOrder.orderNumber} — ${transferOrder.total.toFixed(2).replace('.', ',')} €`,
+        body: `${transferOrder.customerName} (${transferOrder.customerPhone}) • Commande NON acceptée tant que le virement n’est pas vérifié`,
+        orderId: transferOrder.id
       });
-      realtime.emit('admin', 'order_new', {
-        order: revOrder,
-        stats: await db.getTodayStats(),
+      realtime.emit('admin', 'order_pending_payment', {
+        order: transferOrder,
         notification: notif,
         unreadNotifications: await db.getUnreadNotificationCount(),
         users: await db.getAllUsersWithStats()
       });
-      notifier.notifyNewOrder(revOrder, store, baseUrl).catch(() => {});
       return res.status(201).json({
-        order: enriched, revolutPayUrl,
-        revolutIban: store.revolutIban || null,
-        revolutAccountName: store.revolutAccountName || store.restaurantName,
+        order: enriched,
+        bankTransfer: {
+          holderName: store.bankHolderName || store.restaurantName,
+          bankName: store.bankName || '',
+          iban: store.bankIban,
+          bic: store.bankBic || '',
+          reference: transferOrder.orderNumber,
+          amount: transferOrder.total
+        },
         loyalty: await db.getUserLoyalty(req.user.id)
       });
     }
 
-    if (provider === 'stripe' && store.stripeSecretKey && store.stripeSecretKey.startsWith('sk_')) {
+    // MODE SUMUP HOSTED CHECKOUT (Carte Visa / Mastercard / Apple Pay / Google Pay — PCI-DSS 3D Secure)
+    if (provider === 'sumup') {
+      if (!store.sumupApiKey || !store.sumupMerchantCode) {
+        return res.status(400).json({ error: 'SumUp n’est pas encore configuré : renseignez votre Code Marchand et votre Clé API dans ADMINSHOP → Réglages & Banque.' });
+      }
+      const pendingOrder = await db.createOrder({
+        ...commonOpts,
+        paymentMethod: 'sumup (' + (paymentMethod || 'carte') + ')',
+        paymentStatus: 'PENDING'
+      });
+      const sumupRes = await fetch('https://api.sumup.com/v0.1/checkouts', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${store.sumupApiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          checkout_reference: `${pendingOrder.orderNumber}-${pendingOrder.id.slice(0, 8)}`,
+          amount: Number(pendingOrder.total.toFixed(2)),
+          currency: 'EUR',
+          merchant_code: store.sumupMerchantCode,
+          description: `Commande ${pendingOrder.orderNumber} — ${store.restaurantName}`,
+          redirect_url: `${baseUrl}/api/sumup/success?order_id=${pendingOrder.id}`,
+          return_url: `${baseUrl}/api/sumup/webhook`,
+          hosted_checkout: { enabled: true }
+        }),
+        signal: AbortSignal.timeout(10000)
+      });
+      const sumupData = await sumupRes.json().catch(() => ({}));
+      if (!sumupRes.ok || !sumupData.hosted_checkout_url) {
+        return res.status(400).json({
+          error: sumupData.message || sumupData.error_message || 'Erreur API SumUp : vérifiez votre Clé API (sup_sk_...) et votre Code Marchand.'
+        });
+      }
+      await db.updateOrderFields(pendingOrder.id, { stripeSessionId: sumupData.id });
+      return res.json({ checkoutUrl: sumupData.hosted_checkout_url, orderId: pendingOrder.id });
+    }
+
+    if (provider === 'stripe') {
+      if (!store.stripeSecretKey || !store.stripeSecretKey.startsWith('sk_')) {
+        return res.status(400).json({ error: 'Stripe n’est pas encore configuré : renseignez votre clé secrète (sk_...) dans ADMINSHOP → Réglages & Banque.' });
+      }
       const pendingOrder = await db.createOrder({ ...commonOpts, paymentMethod: paymentMethod || 'stripe', paymentStatus: 'PENDING' });
       const params = new URLSearchParams();
       params.append('mode', 'payment');
@@ -515,35 +538,66 @@ app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.
   }
 });
 
-app.get('/api/revolut/success', async (req, res) => {
+function computePostPaymentStatus(store, order) {
+  if (!store.autoAcceptOrders) return 'AWAITING_ACCEPTANCE';
+  const prepMs = (Number(store.prepMinutesBeforeLate) || 15) * 60 * 1000;
+  const schedMs = order.scheduledFor ? new Date(order.scheduledFor).getTime() : null;
+  return (schedMs && schedMs > Date.now() + prepMs) ? 'SCHEDULED' : 'PREPARING';
+}
+
+async function verifyAndFinalizeSumUpOrder(order, baseUrl) {
+  const store = await db.getStore();
+  if (!order || !order.stripeSessionId || !store.sumupApiKey) return null;
+  if (order.paymentStatus === 'PAID') return order;
+
+  const r = await fetch(`https://api.sumup.com/v0.1/checkouts/${encodeURIComponent(order.stripeSessionId)}`, {
+    headers: { Authorization: `Bearer ${store.sumupApiKey}` },
+    signal: AbortSignal.timeout(8000)
+  });
+  if (!r.ok) return null;
+  const s = await r.json().catch(() => ({}));
+  const expectedCents = Math.round(Number(order.total) * 100);
+  const actualCents = Math.round(Number(s.amount) * 100);
+  if (String(s.status || '').toUpperCase() !== 'PAID' || String(s.currency || '').toUpperCase() !== 'EUR' || actualCents !== expectedCents) {
+    return null;
+  }
+
+  const targetStatus = computePostPaymentStatus(store, order);
+  const locked = await db.markOrderPaidAtomic(order.id, targetStatus);
+  if (locked) await dispatchOrderToKitchen(locked, baseUrl);
+  return db.getOrderById(order.id);
+}
+
+app.get('/api/sumup/success', async (req, res) => {
   try {
     const order = await db.getOrderById(req.query.order_id);
-    const store = await db.getStore();
-    if (!order || !order.stripeSessionId || !store.revolutSecretKey) return res.redirect('/');
-    if (order.paymentStatus !== 'PAID') {
-      const revApiBase = store.revolutSandbox ? 'https://sandbox-merchant.revolut.com' : 'https://merchant.revolut.com';
-      const r = await fetch(`${revApiBase}/api/orders/${encodeURIComponent(order.stripeSessionId)}`, {
-        headers: { Authorization: `Bearer ${store.revolutSecretKey}`, 'Revolut-Api-Version': '2024-09-01' },
-        signal: AbortSignal.timeout(8000)
-      });
-      const d = await r.json();
-      if (['COMPLETED', 'AUTHORISED'].includes(String(d.state || '').toUpperCase())) {
-        const prepMs = (Number(store.prepMinutesBeforeLate) || 15) * 60 * 1000;
-        const schedMs = order.scheduledFor ? new Date(order.scheduledFor).getTime() : null;
-        const targetStatus = (schedMs && schedMs > Date.now() + prepMs) ? 'SCHEDULED' : 'PREPARING';
-        const locked = await db.markOrderPaidAtomic(order.id, targetStatus);
-        if (locked) await dispatchOrderToKitchen(locked, await getBaseUrl(req));
-      }
+    if (!order) return res.redirect('/?payment=unpaid');
+    const verified = await verifyAndFinalizeSumUpOrder(order, await getBaseUrl(req));
+    if (!verified || verified.paymentStatus !== 'PAID') {
+      return res.redirect('/?payment=unpaid');
     }
     res.redirect(`/?order=${order.id}&paid=1`);
   } catch {
-    res.redirect('/');
+    res.redirect('/?payment=unpaid');
+  }
+});
+
+app.post('/api/sumup/webhook', async (req, res) => {
+  try {
+    const checkoutId = req.body?.id;
+    if (checkoutId) {
+      const order = await db.getOrderByStripeSession(String(checkoutId));
+      if (order) await verifyAndFinalizeSumUpOrder(order, await getBaseUrl(req));
+    }
+    res.json({ received: true });
+  } catch {
+    res.status(400).json({ received: false });
   }
 });
 
 async function verifyAndFinalizeStripeOrder(order, sessionId, baseUrl) {
   const store = await db.getStore();
-  if (!order || !store.stripeSecretKey || !sessionId) return order;
+  if (!order || !store.stripeSecretKey || !sessionId) return null;
   if (order.paymentStatus === 'PAID') return order;
   if (order.stripeSessionId !== sessionId) return null;
 
@@ -557,10 +611,7 @@ async function verifyAndFinalizeStripeOrder(order, sessionId, baseUrl) {
     return null;
   }
 
-  const prepMs = (Number(store.prepMinutesBeforeLate) || 15) * 60 * 1000;
-  const schedMs = order.scheduledFor ? new Date(order.scheduledFor).getTime() : null;
-  const targetStatus = (schedMs && schedMs > Date.now() + prepMs) ? 'SCHEDULED' : 'PREPARING';
-
+  const targetStatus = computePostPaymentStatus(store, order);
   const locked = await db.markOrderPaidAtomic(order.id, targetStatus);
   if (locked) await dispatchOrderToKitchen(locked, baseUrl);
   return db.getOrderById(order.id);
@@ -570,11 +621,14 @@ app.get('/api/stripe/success', async (req, res) => {
   try {
     const { session_id, order_id } = req.query;
     const order = (await db.getOrderById(order_id)) || (await db.getOrderByStripeSession(session_id));
-    if (!order) return res.redirect('/');
-    await verifyAndFinalizeStripeOrder(order, String(session_id || ''), await getBaseUrl(req));
+    if (!order) return res.redirect('/?payment=unpaid');
+    const verified = await verifyAndFinalizeStripeOrder(order, String(session_id || ''), await getBaseUrl(req));
+    if (!verified || verified.paymentStatus !== 'PAID') {
+      return res.redirect('/?payment=unpaid');
+    }
     res.redirect(`/?order=${order.id}&paid=1`);
   } catch {
-    res.redirect('/');
+    res.redirect('/?payment=unpaid');
   }
 });
 
@@ -597,7 +651,21 @@ app.get('/api/orders/:id', requireAuth, async (req, res) => {
   if (!order) return res.status(404).json({ error: 'Commande introuvable.' });
   const canViewAny = req.user.role === 'admin' || req.user.role === 'driver' || req.user.permissions?.canDeliver || req.user.permissions?.canManageOrders;
   if (!canViewAny && order.userId !== req.user.id) return res.status(403).json({ error: 'Accès non autorisé.' });
-  res.json({ order: await enrichOrderWithQr(order, await getBaseUrl(req)), store: await db.getPublicStore() });
+  let bankTransfer = null;
+  if (order.paymentStatus === 'AWAITING_TRANSFER') {
+    const fullStore = await db.getStore();
+    if (fullStore.bankIban) {
+      bankTransfer = {
+        holderName: fullStore.bankHolderName || fullStore.restaurantName,
+        bankName: fullStore.bankName || '',
+        iban: fullStore.bankIban,
+        bic: fullStore.bankBic || '',
+        reference: order.orderNumber,
+        amount: order.total
+      };
+    }
+  }
+  res.json({ order: await enrichOrderWithQr(order, await getBaseUrl(req)), store: await db.getPublicStore(), bankTransfer });
 });
 
 app.post('/api/orders/:id/messages', requireAuth, requirePerm('canChat'), async (req, res) => {
@@ -628,6 +696,12 @@ app.get('/api/driver/by-ticket/:ticketQrToken', requireRole('driver', 'admin'), 
 app.post('/api/driver/scan-ticket/:ticketQrToken', requireRole('driver', 'admin'), async (req, res) => {
   const order = await db.getOrderByTicketToken(req.params.ticketQrToken);
   if (!order) return res.status(404).json({ error: 'QR Code ticket invalide.' });
+  if (!['PAID', 'CASH_ON_DELIVERY'].includes(order.paymentStatus)) {
+    return res.status(400).json({ error: 'Commande non payée : livraison impossible tant que le paiement n’est pas versé.' });
+  }
+  if (order.status === 'AWAITING_ACCEPTANCE' || order.status === 'PENDING_PAYMENT' || order.status === 'CANCELLED') {
+    return res.status(400).json({ error: 'Commande non encore acceptée par la cuisine.' });
+  }
   if (order.status === 'DELIVERED') return res.status(400).json({ error: 'Déjà livrée.' });
 
   const store = await db.getStore();
@@ -847,10 +921,63 @@ app.post('/api/admin/notifications/test', requireRole('admin'), async (req, res)
   });
 });
 
+// Acceptation manuelle par le restaurateur (passe en Préparation + imprime le ticket + prévient client & livreur)
+app.post('/api/admin/orders/:id/accept', requirePerm('canManageOrders'), async (req, res) => {
+  const order = await db.getOrderById(req.params.id);
+  if (!order) return res.status(404).json({ error: 'Commande introuvable.' });
+  if (!['PAID', 'CASH_ON_DELIVERY'].includes(order.paymentStatus)) {
+    return res.status(400).json({ error: 'Paiement en ligne non reçu : impossible d’accepter tant que l’argent n’a pas été versé.' });
+  }
+  if (order.status !== 'AWAITING_ACCEPTANCE') {
+    return res.status(400).json({ error: 'Cette commande a déjà été traitée.' });
+  }
+  const store = await db.getStore();
+  const baseUrl = await getBaseUrl(req);
+  const now = Date.now();
+  const prepMs = (Number(store.prepMinutesBeforeLate) || 15) * 60 * 1000;
+  const schedMs = order.scheduledFor ? new Date(order.scheduledFor).getTime() : null;
+  const targetStatus = (schedMs && schedMs > now + prepMs) ? 'SCHEDULED' : 'PREPARING';
+  const targetDue = schedMs ? Math.max(now + prepMs, schedMs) : now + prepMs;
+
+  const accepted = await db.acceptOrderAtomic(order.id, targetStatus, new Date(targetDue).toISOString());
+  if (!accepted) return res.status(400).json({ error: 'Impossible d’accepter cette commande.' });
+
+  let printResult = { printed: false };
+  if (accepted.status === 'PREPARING' && store.printer?.autoPrint) {
+    printResult = await printer.printKitchenTicket(accepted, `${baseUrl}/?ticket=${accepted.ticketQrToken}`);
+  }
+  const fresh = await db.getOrderById(order.id);
+  const enriched = await enrichOrderWithQr(fresh, baseUrl);
+  realtime.emit(`order:${fresh.id}`, 'order_accepted', { order: enriched });
+  realtime.emit(`order:${fresh.id}`, 'order_updated', { order: enriched });
+  realtime.emit('admin', 'order_updated', { order: fresh, stats: await db.getTodayStats() });
+  if (fresh.status === 'PREPARING' && fresh.fulfillmentType !== 'pickup') {
+    realtime.emit('driver', 'order_new', { order: fresh });
+  }
+  res.json({ order: fresh, printResult });
+});
+
+// Refus manuel par le restaurateur
+app.post('/api/admin/orders/:id/reject', requirePerm('canManageOrders'), async (req, res) => {
+  const order = await db.getOrderById(req.params.id);
+  if (!order) return res.status(404).json({ error: 'Commande introuvable.' });
+  const rejected = await db.rejectOrderAtomic(order.id);
+  if (!rejected) return res.status(400).json({ error: 'Cette commande ne peut plus être refusée.' });
+  const enriched = await enrichOrderWithQr(rejected, await getBaseUrl(req));
+  realtime.emit(`order:${rejected.id}`, 'order_rejected', { order: enriched });
+  realtime.emit(`order:${rejected.id}`, 'order_updated', { order: enriched });
+  realtime.emit('admin', 'order_updated', { order: rejected, stats: await db.getTodayStats() });
+  res.json({ order: rejected });
+});
+
 app.post('/api/admin/orders/:id/confirm-payment', requirePerm('canManageOrders'), async (req, res) => {
   const order = await db.getOrderById(req.params.id);
   if (!order) return res.status(404).json({ error: 'Commande introuvable.' });
-  const locked = await db.markOrderPaidAtomic(order.id, 'PREPARING');
+  const store = await db.getStore();
+  const prepMs = (Number(store.prepMinutesBeforeLate) || 15) * 60 * 1000;
+  const schedMs = order.scheduledFor ? new Date(order.scheduledFor).getTime() : null;
+  const targetStatus = (schedMs && schedMs > Date.now() + prepMs) ? 'SCHEDULED' : 'PREPARING';
+  const locked = await db.markOrderPaidAtomic(order.id, targetStatus);
   if (locked) await dispatchOrderToKitchen(locked, await getBaseUrl(req));
   res.json({ order: await db.getOrderById(order.id) });
 });
@@ -866,11 +993,15 @@ app.post('/api/admin/security/ban', requirePerm('canManageStore'), (req, res) =>
 });
 
 app.put('/api/admin/store', requirePerm('canManageStore'), async (req, res) => {
-  await db.updateStore(req.body);
-  const [pubStore, safeAdmin] = await Promise.all([db.getPublicStore(), db.getSafeAdminStore()]);
-  realtime.emit('public', 'store_updated', { store: pubStore });
-  realtime.emit('admin', 'store_updated', { store: safeAdmin });
-  res.json({ store: safeAdmin });
+  try {
+    await db.updateStore(req.body);
+    const [pubStore, safeAdmin] = await Promise.all([db.getPublicStore(), db.getSafeAdminStore()]);
+    realtime.emit('public', 'store_updated', { store: pubStore });
+    realtime.emit('admin', 'store_updated', { store: safeAdmin });
+    res.json({ store: safeAdmin });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 app.patch('/api/admin/menu/:id/availability', requirePerm('canManageMenu'), async (req, res) => {
@@ -928,6 +1059,9 @@ app.post('/api/admin/orders/:id/status', requirePerm('canManageOrders'), async (
   if (!['SCHEDULED', 'PREPARING', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'].includes(status)) {
     return res.status(400).json({ error: 'Statut invalide.' });
   }
+  if ((!['PAID', 'CASH_ON_DELIVERY'].includes(order.paymentStatus) || order.status === 'AWAITING_ACCEPTANCE') && status !== 'CANCELLED') {
+    return res.status(400).json({ error: 'Acceptez d’abord cette commande (et vérifiez le paiement) avant de changer son statut.' });
+  }
   const updated = await db.updateOrderFields(order.id, {
     status,
     isLate: status === 'PREPARING' ? order.isLate : false,
@@ -944,6 +1078,12 @@ app.post('/api/admin/orders/:id/status', requirePerm('canManageOrders'), async (
 app.get('/ticket/:id', requireRole('admin', 'driver'), async (req, res) => {
   const order = await db.getOrderById(req.params.id);
   if (!order) return res.status(404).send('Commande introuvable');
+  if (!['PAID', 'CASH_ON_DELIVERY'].includes(order.paymentStatus)) {
+    return res.status(403).send('Commande non acceptée : le paiement en ligne n’a pas encore été reçu.');
+  }
+  if (order.status === 'AWAITING_ACCEPTANCE' || order.status === 'PENDING_PAYMENT') {
+    return res.status(403).send('Commande en attente d’acceptation manuelle : cliquez sur Accepter avant d’imprimer le ticket.');
+  }
   const enriched = await enrichOrderWithQr(order, await getBaseUrl(req));
   const autoprint = req.query.autoprint === '1';
   const itemsHtml = order.items.map(it => `
@@ -1034,13 +1174,13 @@ app.get('/invoice/:id', requireAuth, async (req, res) => {
   </style></head><body><div class="inv">
     <div class="top">
       <div><span class="ws">WS</span><div style="font-weight:800;margin-top:6px;">${escapeHtml(order.restaurantName)}</div></div>
-      <div style="text-align:right;font-size:13px;"><strong>TICKET ${escapeHtml(order.orderNumber)}</strong><br/>${escapeHtml(new Date(order.createdAt).toLocaleString('fr-FR'))}<br/><span style="color:${order.paymentStatus === 'CASH_ON_DELIVERY' ? '#b45309' : '#15803d'};font-weight:700;">${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'ESPÈCES À LA LIVRAISON' : 'PAYÉE (' + escapeHtml(order.paymentMethod.toUpperCase()) + ')'}</span></div>
+      <div style="text-align:right;font-size:13px;"><strong>TICKET ${escapeHtml(order.orderNumber)}</strong><br/>${escapeHtml(new Date(order.createdAt).toLocaleString('fr-FR'))}<br/><span style="color:${order.paymentStatus === 'PAID' ? '#15803d' : '#b45309'};font-weight:700;">${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'ESPÈCES À LA LIVRAISON' : (order.paymentStatus === 'AWAITING_TRANSFER' ? 'VIREMENT RIB EN ATTENTE' : 'PAYÉE (' + escapeHtml(order.paymentMethod.toUpperCase()) + ')')}</span></div>
     </div>
     <div style="font-size:13px;line-height:1.6;"><strong>Client :</strong> ${escapeHtml(order.customerName)} (${escapeHtml(order.customerPhone)})<br/><strong>Livraison :</strong> ${escapeHtml(order.address)} ${order.addressDetails ? '• ' + escapeHtml(order.addressDetails) : ''}</div>
     <table><tbody>${itemsHtml}</tbody></table>
     <div style="display:flex;justify-content:space-between;font-size:14px;color:#475569;"><span>Sous-total</span><span>${order.subtotal.toFixed(2)} €</span></div>
     <div style="display:flex;justify-content:space-between;font-size:14px;color:#475569;margin-top:4px;"><span>Livraison</span><span>${order.deliveryFee.toFixed(2)} €</span></div>
-    <div class="tot"><span>${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'TOTAL À RÉGLER EN ESPÈCES' : 'TOTAL TTC PAYÉ'}</span><span>${order.total.toFixed(2)} €</span></div>
+    <div class="tot"><span>${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'TOTAL À RÉGLER EN ESPÈCES' : (order.paymentStatus === 'AWAITING_TRANSFER' ? 'TOTAL À VIRER (RIB)' : 'TOTAL TTC PAYÉ')}</span><span>${order.total.toFixed(2)} €</span></div>
     <div class="qr"><img src="${enriched.clientQrDataUrl}" width="165" alt="QR Ticket" /><div style="font-size:12px;color:#475569;margin-top:6px;">Présentez ce ticket au livreur pour clôturer votre commande.</div><div class="no-print"><button class="btn" onclick="window.print()">Imprimer / Enregistrer PDF</button></div></div>
   </div></body></html>`);
 });

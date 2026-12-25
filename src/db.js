@@ -3,6 +3,7 @@ const { v4: uuidv4 } = require('uuid');
 const { INITIAL_MENU } = require('./menuData');
 const { createAdapter } = require('./sqlAdapter');
 const v2Catalog = require('./v2Catalog');
+const vault = require('./cryptoVault');
 
 let adapter = null;
 
@@ -40,21 +41,25 @@ function defaultStoreConfig() {
     hoursText: '17:00 – 04:30',
     isOpen: true,
     scheduledOpenAt: null,
-    deliveryFee: 5.00,
+    deliveryFee: 0,
     deliveryZones: v2Catalog.DEFAULT_DELIVERY_ZONES,
     clickAndCollectEnabled: true,
     loyaltyEnabled: true,
     minOrder: 0,
     prepMinutesBeforeLate: 15,
-    autoAcceptOrders: true,
+    autoAcceptOrders: false,
     allowCashPayment: true,
-    paymentProvider: 'test',
+    allowBankTransfer: false,
+    paymentProvider: 'test', // 'test' | 'sumup' | 'bank_rib' | 'stripe'
+    sumupApiKey: process.env.SUMUP_API_KEY || '',
+    sumupMerchantCode: process.env.SUMUP_MERCHANT_CODE || '',
     stripeSecretKey: process.env.STRIPE_SECRET_KEY || '',
-    revolutSecretKey: process.env.REVOLUT_SECRET_KEY || '',
-    revolutSandbox: true,
-    revolutMeTag: '',
-    revolutIban: '',
-    revolutAccountName: 'Original’s Metz',
+    bankHolderName: 'Original’s Metz',
+    bankName: '',
+    bankIban: '',
+    bankBic: '',
+    bankVisaPayoutNote: '',
+    _v2Migrated: true,
     baseUrl: process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL || 'http://localhost:3100',
     orderCounter: 100,
     printer: {
@@ -301,7 +306,31 @@ async function init() {
 
   const cfgRow = await db.get('SELECT value FROM store_settings WHERE key = ?', ['config']);
   if (!cfgRow) {
-    await db.run('INSERT INTO store_settings (key, value) VALUES (?, ?)', ['config', JSON.stringify(defaultStoreConfig())]);
+    await db.run('INSERT INTO store_settings (key, value) VALUES (?, ?)', ['config', JSON.stringify(encryptStoreForPersistence(defaultStoreConfig()))]);
+  } else {
+    try {
+      const parsed = JSON.parse(cfgRow.value);
+      let changed = false;
+      if (parsed.paymentProvider === 'revolut_me' || parsed.paymentProvider === 'revolut_merchant' || parsed.revolutMeTag) {
+        parsed.paymentProvider = 'test';
+        parsed.revolutMeTag = '';
+        parsed.revolutSecretKey = '';
+        parsed.revolutIban = '';
+        changed = true;
+      }
+      if (!parsed._v2Migrated) {
+        parsed.autoAcceptOrders = false;
+        parsed.deliveryFee = 0;
+        parsed.deliveryZones = v2Catalog.DEFAULT_DELIVERY_ZONES;
+        parsed.clickAndCollectEnabled = true;
+        parsed.loyaltyEnabled = true;
+        parsed._v2Migrated = true;
+        changed = true;
+      }
+      if (changed) {
+        await db.run('UPDATE store_settings SET value = ? WHERE key = ?', [JSON.stringify(parsed), 'config']);
+      }
+    } catch {}
   }
 
   const ensureSystemAccount = async (username, password, role, fullName, phone) => {
@@ -364,19 +393,46 @@ async function getMediaAsset(filename) {
   return getDb().get('SELECT filename, mime_type, data_b64 FROM media_assets WHERE filename = ?', [filename]);
 }
 
-// --- STORE CONFIG ---
+// --- STORE CONFIG (DONNÉES BANCAIRES CHIFFRÉES AES-256-GCM AU REPOS) ---
+function encryptStoreForPersistence(storeObj) {
+  return {
+    ...storeObj,
+    sumupApiKey: vault.encryptSecret(storeObj.sumupApiKey),
+    stripeSecretKey: vault.encryptSecret(storeObj.stripeSecretKey),
+    bankIban: vault.encryptSecret(storeObj.bankIban),
+    bankBic: vault.encryptSecret(storeObj.bankBic),
+    notifications: {
+      ...(storeObj.notifications || {}),
+      discordWebhook: vault.encryptSecret(storeObj.notifications?.discordWebhook),
+      telegramBotToken: vault.encryptSecret(storeObj.notifications?.telegramBotToken)
+    }
+  };
+}
+
 async function getStore(runner = null) {
   const db = runner || getDb();
   const row = await db.get('SELECT value FROM store_settings WHERE key = ?', ['config']);
   const def = defaultStoreConfig();
   if (!row) return def;
   const parsed = JSON.parse(row.value);
-  return {
+  const merged = {
     ...def,
     ...parsed,
     printer: { ...def.printer, ...(parsed.printer || {}) },
     notifications: { ...def.notifications, ...(parsed.notifications || {}) }
   };
+  if (merged.paymentProvider === 'revolut_me' || merged.paymentProvider === 'revolut_merchant') {
+    merged.paymentProvider = 'test';
+  }
+  merged.sumupApiKey = vault.decryptSecret(merged.sumupApiKey);
+  merged.stripeSecretKey = vault.decryptSecret(merged.stripeSecretKey);
+  merged.bankIban = vault.decryptSecret(merged.bankIban);
+  merged.bankBic = vault.decryptSecret(merged.bankBic);
+  if (merged.notifications) {
+    merged.notifications.discordWebhook = vault.decryptSecret(merged.notifications.discordWebhook);
+    merged.notifications.telegramBotToken = vault.decryptSecret(merged.notifications.telegramBotToken);
+  }
+  return merged;
 }
 
 function maskSecret(key) {
@@ -385,27 +441,30 @@ function maskSecret(key) {
 }
 
 async function getPublicStore() {
-  const { stripeSecretKey, revolutSecretKey, revolutIban, notifications, ...pub } = await getStore();
+  const { sumupApiKey, stripeSecretKey, revolutSecretKey, revolutIban, bankIban, bankBic, notifications, ...pub } = await getStore();
+  const hasBankRib = Boolean(bankIban && bankIban.trim().length >= 14);
   return {
     ...pub,
+    allowBankTransfer: Boolean(pub.allowBankTransfer && hasBankRib),
+    sumupConfigured: Boolean(sumupApiKey && sumupApiKey.length >= 12 && pub.sumupMerchantCode && pub.sumupMerchantCode.trim().length >= 4),
     stripeConfigured: Boolean(stripeSecretKey && stripeSecretKey.startsWith('sk_')),
-    revolutMerchantConfigured: Boolean(revolutSecretKey && revolutSecretKey.length >= 12),
-    revolutMeConfigured: Boolean(pub.revolutMeTag && pub.revolutMeTag.trim().length >= 2),
-    revolutIbanConfigured: Boolean(revolutIban && revolutIban.trim().length >= 10)
+    bankRibConfigured: hasBankRib,
+    bankIbanMasked: vault.maskIban(bankIban)
   };
 }
 
 async function getSafeAdminStore() {
-  const { stripeSecretKey, revolutSecretKey, notifications, ...rest } = await getStore();
+  const { sumupApiKey, stripeSecretKey, revolutSecretKey, revolutIban, bankIban, bankBic, notifications, ...rest } = await getStore();
   const n = notifications || {};
   return {
     ...rest,
+    sumupConfigured: Boolean(sumupApiKey && sumupApiKey.length >= 12 && rest.sumupMerchantCode && rest.sumupMerchantCode.trim().length >= 4),
+    sumupKeyMasked: maskSecret(sumupApiKey),
     stripeConfigured: Boolean(stripeSecretKey && stripeSecretKey.startsWith('sk_')),
     stripeKeyMasked: maskSecret(stripeSecretKey),
-    revolutMerchantConfigured: Boolean(revolutSecretKey && revolutSecretKey.length >= 12),
-    revolutKeyMasked: maskSecret(revolutSecretKey),
-    revolutMeConfigured: Boolean(rest.revolutMeTag && rest.revolutMeTag.trim().length >= 2),
-    revolutIbanConfigured: Boolean(rest.revolutIban && rest.revolutIban.trim().length >= 10),
+    bankRibConfigured: Boolean(bankIban && bankIban.trim().length >= 14),
+    bankIbanMasked: vault.maskIban(bankIban),
+    bankBic: bankBic || '',
     notifications: {
       ringtone: n.ringtone || 'uber_pro',
       repeatUntilAck: n.repeatUntilAck !== false,
@@ -425,26 +484,42 @@ async function updateStore(patch) {
   const allowed = [
     'restaurantName', 'address', 'lat', 'lng', 'phone', 'hoursText',
     'isOpen', 'scheduledOpenAt', 'deliveryFee', 'deliveryZones', 'clickAndCollectEnabled', 'loyaltyEnabled',
-    'prepMinutesBeforeLate', 'autoAcceptOrders', 'allowCashPayment', 'paymentProvider', 'revolutSandbox',
-    'revolutMeTag', 'revolutIban', 'revolutAccountName', 'baseUrl', 'orderCounter'
+    'prepMinutesBeforeLate', 'autoAcceptOrders', 'allowCashPayment', 'allowBankTransfer', 'paymentProvider',
+    'sumupMerchantCode', 'bankHolderName', 'bankName', 'bankVisaPayoutNote', 'baseUrl', 'orderCounter'
   ];
   for (const k of allowed) {
     if (patch[k] !== undefined) next[k] = patch[k];
   }
-  if (next.revolutMeTag) {
-    next.revolutMeTag = String(next.revolutMeTag).replace(/^https?:\/\/(www\.)?revolut\.me\//i, '').replace(/^@/, '').trim();
+  if (next.bankHolderName !== undefined) next.bankHolderName = clip(next.bankHolderName, 90);
+  if (next.bankName !== undefined) next.bankName = clip(next.bankName, 80);
+  if (next.bankVisaPayoutNote !== undefined) next.bankVisaPayoutNote = clip(next.bankVisaPayoutNote, 120);
+  if (next.sumupMerchantCode !== undefined) {
+    next.sumupMerchantCode = String(next.sumupMerchantCode || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
   }
-  if (next.revolutIban !== undefined) {
-    next.revolutIban = clip(String(next.revolutIban).toUpperCase().replace(/[^A-Z0-9 ]/g, ''), 42);
+
+  // Validation ISO 13616 MOD-97 pour RIB / IBAN bancaire & BIC
+  if (patch.clearBankIban) {
+    next.bankIban = '';
+  } else if (patch.bankIban && String(patch.bankIban).trim()) {
+    const cleanIban = vault.normalizeIban(patch.bankIban);
+    if (!vault.isValidIban(cleanIban)) {
+      throw new Error('IBAN / RIB invalide : vérifiez les chiffres de votre IBAN (ex : FR76...).');
+    }
+    next.bankIban = vault.formatIban(cleanIban);
   }
-  if (next.revolutAccountName !== undefined) {
-    next.revolutAccountName = clip(next.revolutAccountName, 80);
+  if (patch.bankBic !== undefined) {
+    const cleanBic = String(patch.bankBic || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (cleanBic && !vault.isValidBic(cleanBic)) {
+      throw new Error('Code BIC / SWIFT invalide (8 ou 11 caractères, ex : BNPAFRPPXXX).');
+    }
+    next.bankBic = cleanBic;
   }
+
+  if (patch.clearSumupKey) next.sumupApiKey = '';
+  else if (patch.sumupApiKey && String(patch.sumupApiKey).trim().length >= 12) next.sumupApiKey = String(patch.sumupApiKey).trim();
+
   if (patch.clearStripeKey) next.stripeSecretKey = '';
   else if (patch.stripeSecretKey && String(patch.stripeSecretKey).startsWith('sk_')) next.stripeSecretKey = String(patch.stripeSecretKey).trim();
-
-  if (patch.clearRevolutKey) next.revolutSecretKey = '';
-  else if (patch.revolutSecretKey && String(patch.revolutSecretKey).trim().length >= 12) next.revolutSecretKey = String(patch.revolutSecretKey).trim();
 
   if (patch.printer) next.printer = { ...current.printer, ...patch.printer };
 
@@ -469,7 +544,7 @@ async function updateStore(patch) {
   await getDb().run(`
     INSERT INTO store_settings (key, value) VALUES (?, ?)
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
-  `, ['config', JSON.stringify(next)]);
+  `, ['config', JSON.stringify(encryptStoreForPersistence(next))]);
   return next;
 }
 
@@ -611,8 +686,8 @@ async function updateUserProfile(userId, patch) {
 async function getAllUsersWithStats() {
   const rows = await getDb().all(`
     SELECT u.*,
-      COUNT(CASE WHEN o.payment_status IN ('PAID', 'AWAITING_REVOLUT', 'CASH_ON_DELIVERY') THEN 1 END) as orders_count,
-      COALESCE(SUM(CASE WHEN o.payment_status IN ('PAID', 'CASH_ON_DELIVERY') THEN o.total ELSE 0 END), 0) as total_spent,
+      COUNT(CASE WHEN o.payment_status IN ('PAID', 'AWAITING_TRANSFER', 'CASH_ON_DELIVERY') AND o.status != 'CANCELLED' THEN 1 END) as orders_count,
+      COALESCE(SUM(CASE WHEN o.payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND o.status != 'CANCELLED' THEN o.total ELSE 0 END), 0) as total_spent,
       MAX(o.created_at) as last_order_at
     FROM users u
     LEFT JOIN orders o ON o.user_id = u.id
@@ -1179,7 +1254,7 @@ async function createOrder({
     await tx.run(`
       INSERT INTO store_settings (key, value) VALUES (?, ?)
       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
-    `, ['config', JSON.stringify(store)]);
+    `, ['config', JSON.stringify(encryptStoreForPersistence(store))]);
     const orderNumber = `WS-${String(nextCounter).padStart(4, '0')}`;
 
     const now = Date.now();
@@ -1190,7 +1265,11 @@ async function createOrder({
 
     const newId = uuidv4();
     const isConfirmedForKitchen = ['PAID', 'CASH_ON_DELIVERY'].includes(paymentStatus || 'PAID');
-    const initialStatus = !isConfirmedForKitchen ? 'PENDING_PAYMENT' : (isFutureScheduled ? 'SCHEDULED' : 'PREPARING');
+    const autoAccept = Boolean(store.autoAcceptOrders);
+    const initialStatus = !isConfirmedForKitchen
+      ? 'PENDING_PAYMENT'
+      : (!autoAccept ? 'AWAITING_ACCEPTANCE' : (isFutureScheduled ? 'SCHEDULED' : 'PREPARING'));
+    const isAcceptedNow = isConfirmedForKitchen && autoAccept;
     const nowIso = new Date().toISOString();
     const pointsEarned = (isConfirmedForKitchen && store.loyaltyEnabled !== false)
       ? Math.floor(total * v2Catalog.LOYALTY_POINTS_PER_EURO)
@@ -1220,11 +1299,11 @@ async function createOrder({
       delQuote.fulfillmentType, delQuote.zoneName, appliedPromoCode, promoDiscount,
       appliedRewardId, loyaltyPointsSpent, pointsEarned, loyaltyDiscount,
       paymentMethod || 'apple_pay', paymentStatus || 'PAID', stripeSessionId || null,
-      initialStatus, isConfirmedForKitchen ? nowIso : null,
+      initialStatus, isAcceptedNow ? nowIso : null,
       new Date(targetDue).toISOString(), nowIso
     ]);
 
-    if (loyaltyPointsSpent > 0) {
+    if (isConfirmedForKitchen && loyaltyPointsSpent > 0) {
       await adjustUserLoyaltyPoints(user.id, -loyaltyPointsSpent, `Récompense utilisée sur ${orderNumber}`, newId, tx);
     }
     if (pointsEarned > 0) {
@@ -1239,18 +1318,51 @@ async function createOrder({
 
 async function markOrderPaidAtomic(orderId, targetStatus) {
   const nowIso = new Date().toISOString();
+  const acceptedAt = targetStatus === 'AWAITING_ACCEPTANCE' ? null : nowIso;
   const res = await getDb().run(`
     UPDATE orders SET payment_status = 'PAID', status = ?, accepted_at = ?
     WHERE id = ? AND payment_status != 'PAID'
-  `, [targetStatus, nowIso, orderId]);
+  `, [targetStatus, acceptedAt, orderId]);
   if (res.changes === 0) return null;
   const ord = await getOrderById(orderId);
   const store = await getStore();
+  if (ord && ord.loyaltyPointsSpent > 0) {
+    await adjustUserLoyaltyPoints(ord.userId, -ord.loyaltyPointsSpent, `Récompense utilisée sur ${ord.orderNumber}`, ord.id);
+  }
   if (ord && ord.loyaltyPointsEarned === 0 && store.loyaltyEnabled !== false) {
     const pts = Math.floor(ord.total * v2Catalog.LOYALTY_POINTS_PER_EURO);
     if (pts > 0) {
       await getDb().run('UPDATE orders SET loyalty_points_earned = ? WHERE id = ?', [pts, ord.id]);
       await adjustUserLoyaltyPoints(ord.userId, pts, `Points gagnés sur ${ord.orderNumber}`, ord.id);
+    }
+  }
+  return getOrderById(orderId);
+}
+
+async function acceptOrderAtomic(orderId, targetStatus, dueAtIso) {
+  const nowIso = new Date().toISOString();
+  const res = await getDb().run(`
+    UPDATE orders SET status = ?, accepted_at = ?, due_at = ?, is_late = 0
+    WHERE id = ? AND status = 'AWAITING_ACCEPTANCE' AND payment_status IN ('PAID', 'CASH_ON_DELIVERY')
+  `, [targetStatus, nowIso, dueAtIso, orderId]);
+  return res.changes > 0 ? getOrderById(orderId) : null;
+}
+
+async function rejectOrderAtomic(orderId) {
+  const ord = await getOrderById(orderId);
+  if (!ord || !['AWAITING_ACCEPTANCE', 'PENDING_PAYMENT'].includes(ord.status)) return null;
+  const res = await getDb().run(`
+    UPDATE orders SET status = 'CANCELLED', is_late = 0
+    WHERE id = ? AND status IN ('AWAITING_ACCEPTANCE', 'PENDING_PAYMENT')
+  `, [orderId]);
+  if (res.changes === 0) return null;
+  // Rembourse les points dépensés et retire les points gagnés si la commande était confirmée puis refusée
+  if (['PAID', 'CASH_ON_DELIVERY'].includes(ord.paymentStatus)) {
+    if (ord.loyaltyPointsSpent > 0) {
+      await adjustUserLoyaltyPoints(ord.userId, ord.loyaltyPointsSpent, `Remboursement points (commande refusée ${ord.orderNumber})`, ord.id);
+    }
+    if (ord.loyaltyPointsEarned > 0) {
+      await adjustUserLoyaltyPoints(ord.userId, -ord.loyaltyPointsEarned, `Annulation points (commande refusée ${ord.orderNumber})`, ord.id);
     }
   }
   return getOrderById(orderId);
@@ -1303,11 +1415,11 @@ async function getOrderByClientToken(t) { return mapOrder(await getDb().get('SEL
 async function getOrderByStripeSession(sid) { return mapOrder(await getDb().get('SELECT * FROM orders WHERE stripe_session_id = ?', [sid])); }
 
 async function getUserOrders(userId, limit = 30) {
-  const rows = await getDb().all("SELECT * FROM orders WHERE user_id = ? AND payment_status IN ('PAID', 'AWAITING_REVOLUT', 'CASH_ON_DELIVERY') ORDER BY created_at DESC LIMIT ?", [userId, limit]);
+  const rows = await getDb().all("SELECT * FROM orders WHERE user_id = ? AND payment_status IN ('PAID', 'AWAITING_TRANSFER', 'AWAITING_REVOLUT', 'CASH_ON_DELIVERY') ORDER BY created_at DESC LIMIT ?", [userId, limit]);
   return Promise.all(rows.map(r => mapOrder(r, false)));
 }
 async function getRecentPaidOrders(limit = 100) {
-  const rows = await getDb().all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'AWAITING_REVOLUT', 'CASH_ON_DELIVERY') ORDER BY created_at DESC LIMIT ?", [limit]);
+  const rows = await getDb().all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'AWAITING_TRANSFER', 'AWAITING_REVOLUT', 'CASH_ON_DELIVERY') ORDER BY created_at DESC LIMIT ?", [limit]);
   return Promise.all(rows.map(r => mapOrder(r, false)));
 }
 async function getActiveKitchenAndScheduledOrders() {
@@ -1323,7 +1435,7 @@ async function getTodayStats() {
   const todayPrefix = new Date().toISOString().slice(0, 10);
   const row = await getDb().get(`
     SELECT COUNT(*) as count, COALESCE(SUM(total), 0) as revenue
-    FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND created_at LIKE ?
+    FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND status != 'CANCELLED' AND created_at LIKE ?
   `, [todayPrefix + '%']);
   const count = Number(row?.count || 0);
   const revenue = Number(row?.revenue || 0);
@@ -1342,11 +1454,11 @@ async function getOrdersForExport(days = 30) {
   if (d > 0) {
     const since = new Date(Date.now() - d * 24 * 60 * 60 * 1000).toISOString();
     rows = await db.all(
-      "SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND created_at >= ? ORDER BY created_at DESC",
+      "SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND status != 'CANCELLED' AND created_at >= ? ORDER BY created_at DESC",
       [since]
     );
   } else {
-    rows = await db.all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') ORDER BY created_at DESC LIMIT 2000");
+    rows = await db.all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND status != 'CANCELLED' ORDER BY created_at DESC LIMIT 2000");
   }
   return Promise.all(rows.map(r => mapOrder(r, false)));
 }
@@ -1426,7 +1538,7 @@ module.exports = {
   addAdminNotification, getAdminNotifications, getUnreadNotificationCount, markAdminNotificationsRead,
   getPromoCodes, validatePromoCode, upsertPromoCode, togglePromoCode, deletePromoCode,
   getUserLoyalty, adjustUserLoyaltyPoints, quoteOrder,
-  createOrder, markOrderPaidAtomic, updateOrderFields, addOrderMessage,
+  createOrder, markOrderPaidAtomic, acceptOrderAtomic, rejectOrderAtomic, updateOrderFields, addOrderMessage,
   getOrderById, getOrderByTicketToken, getOrderByClientToken, getOrderByStripeSession,
   getUserOrders, getRecentPaidOrders, getActiveKitchenAndScheduledOrders, getDriverActiveOrders,
   getTodayStats, getOrdersForExport, getAdvancedAnalytics

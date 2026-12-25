@@ -34,9 +34,9 @@ const PAID_EXTRAS = [
 ];
 
 const DEFAULT_DELIVERY_ZONES = [
-  { id: 'z1', name: 'Metz Proche (0 – 3 km)', maxKm: 3, fee: 3.50 },
-  { id: 'z2', name: 'Metz Agglo (3 – 7 km)', maxKm: 7, fee: 5.00 },
-  { id: 'z3', name: 'Périphérie Metz (7 – 12 km)', maxKm: 12, fee: 7.00 }
+  { id: 'z1', name: 'Metz Proche (0 – 3 km)', maxKm: 3, fee: 0 },
+  { id: 'z2', name: 'Metz Agglo (3 – 7 km)', maxKm: 7, fee: 0 },
+  { id: 'z3', name: 'Périphérie Metz (7 – 12 km)', maxKm: 12, fee: 0 }
 ];
 
 const LOYALTY_POINTS_PER_EURO = 10;
@@ -133,9 +133,10 @@ function computeDeliveryQuote({ fulfillmentType, lat, lng, store }) {
       }
     }
     const maxKm = Number(zones[zones.length - 1]?.maxKm || 12);
+    const lastFee = Number(zones[zones.length - 1]?.fee ?? 0);
     return {
       fulfillmentType: 'delivery',
-      fee: Number(zones[zones.length - 1]?.fee || 7),
+      fee: Number.isFinite(lastFee) ? lastFee : 0,
       zoneName: `Hors zone (> ${maxKm} km — ${dist} km)`,
       distanceKm: dist,
       outOfZone: true,
@@ -144,9 +145,10 @@ function computeDeliveryQuote({ fulfillmentType, lat, lng, store }) {
   }
 
   // Fallback si pas de coordonnées GPS connues : tarif standard boutique
+  const stdFee = Number(store?.deliveryFee ?? 0);
   return {
     fulfillmentType: 'delivery',
-    fee: Number(store?.deliveryFee ?? 5.00),
+    fee: Number.isFinite(stdFee) ? stdFee : 0,
     zoneName: 'Metz & Agglomération',
     distanceKm: null,
     outOfZone: false
