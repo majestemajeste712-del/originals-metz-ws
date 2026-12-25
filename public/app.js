@@ -1522,6 +1522,8 @@ async function saveUserProfile() {
 async function doLogout() {
   if (simGpsTimer) { clearInterval(simGpsTimer); simGpsTimer = null; }
   if (gpsWatchId !== null) { navigator.geolocation.clearWatch(gpsWatchId); gpsWatchId = null; }
+  if (fleetSimTimer) { clearInterval(fleetSimTimer); fleetSimTimer = null; }
+  if (fleetGpsWatchId !== null) { navigator.geolocation.clearWatch(fleetGpsWatchId); fleetGpsWatchId = null; }
   if (html5Qr) { await html5Qr.stop().catch(() => {}); html5Qr = null; }
   stopContinuousRing();
   unackedOrderIds.clear();
@@ -1788,12 +1790,14 @@ async function loadAdminState() {
   adminPolls = data.polls;
   adminPromos = data.promos || [];
   adminAnalytics = data.analytics || null;
+  adminFleet = data.fleet || null;
   reviews = data.reviews || [];
   adminNotifications = data.notifications || [];
   unreadNotifications = data.unreadNotifications || 0;
   renderAdminStats(data.stats);
   renderAdminStoreBar();
   renderAdminOrders();
+  renderAdminFleet();
   renderAdminAnalytics();
   renderAdminPromos();
   renderAdminUsers();
@@ -1813,14 +1817,250 @@ function renderAdminStats(st) {
 }
 
 function switchAdminTab(name, btn) {
-  ['orders', 'analytics', 'promos', 'users', 'menu', 'polls', 'security', 'settings'].forEach(t => {
+  ['orders', 'fleet', 'analytics', 'promos', 'users', 'menu', 'polls', 'security', 'settings'].forEach(t => {
     const el = document.getElementById('admTab-' + t);
     if (el) el.style.display = t === name ? 'block' : 'none';
   });
   document.querySelectorAll('#viewAdmin .tab-btn').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
+  if (name === 'fleet') { refreshAdminFleet(false); setTimeout(initOrRefreshAdminFleetMap, 70); }
   if (name === 'analytics') loadAdminAnalytics();
   if (name === 'settings') setTimeout(initOrRefreshAdminZoneMap, 70);
+}
+
+// ==================== ADMINSHOP : FLOTTE LIVREURS GPS & ATTRIBUTION INTELLIGENTE ====================
+let adminFleet = null;
+let adminFleetMap = null;
+let adminFleetLayer = null;
+const FLEET_COLORS = ['#15803d', '#1d4ed8', '#7c3aed', '#0f766e', '#be123c', '#b45309'];
+
+async function refreshAdminFleet(toast = false) {
+  try {
+    const r = await api('/api/admin/fleet');
+    adminFleet = r.fleet;
+    renderAdminFleet();
+    if (toast) showToast('Positions GPS de la flotte actualisées.');
+  } catch {}
+}
+
+function renderAdminFleet() {
+  const f = adminFleet;
+  if (!f) return;
+  const badge = document.getElementById('admFleetBadge');
+  if (badge) badge.textContent = f.drivers?.length || 0;
+  const onEl = document.getElementById('admFleetOnlineCount');
+  if (onEl) {
+    const onCount = (f.drivers || []).filter(d => d.isOnline).length;
+    onEl.textContent = `${onCount} en ligne / ${(f.drivers || []).length} livreur(s)`;
+  }
+  const unEl = document.getElementById('admFleetUnassignedCount');
+  if (unEl) unEl.textContent = `${(f.unassignedOrders || []).length} à attribuer`;
+
+  const unassigned = f.unassignedOrders || [];
+  const drivers = f.drivers || [];
+  const recDriver = drivers[0] || null;
+
+  // 1. Liste des livreurs classés par proximité au restaurant
+  const drvBox = document.getElementById('admFleetDriversList');
+  if (drvBox) {
+    drvBox.innerHTML = drivers.length
+      ? drivers.map((d, idx) => {
+          const col = FLEET_COLORS[idx % FLEET_COLORS.length];
+          const distBadge = d.distanceToRestoKm != null
+            ? `<span class="pill pill-open" style="font-size:11px;padding:2px 8px;">à ${d.distanceToRestoKm.toFixed(1).replace('.', ',')} km du resto (~${d.etaToRestoMin} min)</span>`
+            : '<span class="pill pill-neutral" style="font-size:11px;padding:2px 8px;">GPS non partagé</span>';
+          const stopsHtml = d.route?.stops?.length
+            ? d.route.stops.map(s => `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 8px;background:var(--surface);border-radius:8px;margin-top:5px;font-size:12px;border:1px solid var(--border);">
+                  <div>
+                    <strong style="color:${col};">Étape #${s.stopIndex}</strong> • <strong>${s.orderNumber}</strong> (${esc(s.customerName)})
+                    <div style="font-size:11px;color:var(--muted);">${esc(s.address)} • ${s.legKm.toFixed(1).replace('.', ',')} km • ${euro(s.total)}${s.paymentStatus === 'CASH_ON_DELIVERY' ? ' (Espèces)' : ''}</div>
+                  </div>
+                  <button type="button" class="btn btn-soft btn-sm" style="padding:3px 7px;font-size:11px;" onclick="adminUnassignOrder('${s.orderId}')">Retirer</button>
+                </div>`).join('')
+            : '<div style="font-size:12px;color:var(--muted);margin-top:6px;">Disponible — aucune commande sur lui.</div>';
+
+          const assignPicker = unassigned.length
+            ? `<div style="display:flex;gap:6px;margin-top:9px;flex-wrap:wrap;">
+                <select id="assignSel-${d.id}" style="flex:1;min-width:150px;padding:6px 8px;font-size:12px;">
+                  ${unassigned.map(o => `<option value="${o.id}">${o.orderNumber} — ${esc(o.customerName)} (${euro(o.total)})</option>`).join('')}
+                </select>
+                <button type="button" class="btn btn-brand btn-sm" onclick="adminAssignSingleToDriver('${d.id}')">Attribuer</button>
+              </div>`
+            : '';
+
+          return `
+            <div style="border:1px solid ${d.isRecommended ? 'var(--brand-dark)' : 'var(--border)'};border-left:4px solid ${col};background:var(--surface-2);border-radius:12px;padding:12px;margin-bottom:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div>
+                  <strong style="font-size:14.5px;">${esc(d.fullName)}</strong>
+                  <span class="pill ${d.isOnline ? 'pill-open' : 'pill-neutral'}" style="font-size:10.5px;padding:2px 7px;margin-left:5px;">${d.isOnline ? 'En ligne' : 'Hors ligne'}</span>
+                  ${d.isRecommended ? '<span class="pill pill-amber" style="font-size:10.5px;padding:2px 7px;margin-left:4px;">★ Le plus proche</span>' : ''}
+                </div>
+                ${distBadge}
+              </div>
+              <div style="font-size:12px;color:var(--muted);margin-top:4px;">
+                ${d.phone ? `<a href="tel:${esc(d.phone)}" style="color:var(--brand-dark);font-weight:600;text-decoration:none;">${esc(d.phone)}</a> • ` : ''}
+                <strong>${d.carriedCount}</strong> commande(s) sur lui${d.route?.totalKm ? ` • Tournée optimisée : <strong>${d.route.totalKm.toFixed(1).replace('.', ',')} km (~${d.route.totalEtaMin} min)</strong>` : ''}
+              </div>
+              ${stopsHtml}
+              ${assignPicker}
+            </div>`;
+        }).join('')
+      : '<p style="color:var(--muted);font-size:13px;">Aucun compte livreur configuré.</p>';
+  }
+
+  // 2. Lots intelligents regroupés par proximité géographique
+  const batchBox = document.getElementById('admFleetBatchesList');
+  if (batchBox) {
+    const batches = f.suggestedBatches || [];
+    batchBox.innerHTML = batches.length
+      ? batches.map((b, i) => `
+          <div style="background:rgba(21,128,61,0.08);border:1px solid rgba(21,128,61,0.28);border-radius:12px;padding:11px;margin-bottom:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:13.5px;color:var(--brand-dark);">Lot optimal #${i + 1} (${b.count} cmd proches)</strong>
+              <span class="pill pill-open" style="font-size:11px;">${b.totalKm.toFixed(1).replace('.', ',')} km • ~${b.totalEtaMin} min</span>
+            </div>
+            <div style="font-size:12px;margin-top:5px;">
+              Ordre optimal : <strong>${b.orderNumbers.join(' → ')}</strong>
+              ${b.savedKm > 0 ? `<span style="color:var(--brand-dark);font-weight:700;"> (−${b.savedKm.toFixed(1).replace('.', ',')} km économisés)</span>` : ''}
+            </div>
+            ${drivers.length ? `
+              <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+                <select id="batchDrvSel-${i}" style="flex:1;min-width:140px;padding:6px 8px;font-size:12px;">
+                  ${drivers.map(d => `<option value="${d.id}">${esc(d.fullName)}${d.distanceToRestoKm != null ? ` (${d.distanceToRestoKm.toFixed(1)} km)` : ''} — ${d.carriedCount} cmd</option>`).join('')}
+                </select>
+                <button type="button" class="btn btn-brand btn-sm" onclick="adminAssignBatch(${i})">Attribuer ce lot</button>
+              </div>` : ''}
+          </div>`).join('')
+      : '<div style="font-size:12.5px;color:var(--muted);padding:8px 0;">Toutes les commandes livraison en cours sont déjà attribuées.</div>';
+  }
+
+  // 3. Liste des commandes individuelles non attribuées
+  const unBox = document.getElementById('admFleetUnassignedList');
+  if (unBox) {
+    unBox.innerHTML = unassigned.length
+      ? unassigned.map(o => `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--border);font-size:12.5px;flex-wrap:wrap;">
+            <div>
+              <strong>${o.orderNumber}</strong> • ${esc(o.customerName)} (${euro(o.total)})
+              <div style="font-size:11.5px;color:var(--muted);">${esc(o.address)}</div>
+            </div>
+            ${recDriver ? `<button type="button" class="btn btn-ink btn-sm" onclick="adminAssignOrders('${recDriver.id}',['${o.id}'])">→ ${esc(recDriver.fullName)}</button>` : ''}
+          </div>`).join('')
+      : '<p style="font-size:12px;color:var(--muted);">Aucune commande en attente.</p>';
+  }
+
+  initOrRefreshAdminFleetMap();
+}
+
+function initOrRefreshAdminFleetMap() {
+  const el = document.getElementById('adminFleetMap');
+  if (!el || el.offsetParent === null || !adminFleet) return;
+  const r = adminFleet.restaurant || { lat: 49.1315, lng: 6.1710 };
+  if (!adminFleetMap) {
+    adminFleetMap = L.map('adminFleetMap').setView([r.lat, r.lng], 13);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(adminFleetMap);
+    adminFleetLayer = L.layerGroup().addTo(adminFleetMap);
+  }
+  adminFleetMap.invalidateSize();
+  adminFleetLayer.clearLayers();
+
+  const bounds = [[r.lat, r.lng]];
+  L.marker([r.lat, r.lng], { icon: makePinIcon('Resto', '#111317'), zIndexOffset: 900 })
+    .bindPopup(`<b>${esc(r.name)}</b><br/>${esc(r.address)}`).addTo(adminFleetLayer);
+
+  (adminFleet.drivers || []).forEach((d, idx) => {
+    const col = FLEET_COLORS[idx % FLEET_COLORS.length];
+    const pts = [];
+    if (d.hasGps && d.location) {
+      pts.push([d.location.lat, d.location.lng]);
+      bounds.push([d.location.lat, d.location.lng]);
+      const distTxt = d.distanceToRestoKm != null ? `${d.distanceToRestoKm.toFixed(1)} km` : 'GPS';
+      L.marker([d.location.lat, d.location.lng], { icon: makePinIcon(`${d.fullName.split(' ')[0]} • ${distTxt}`, col), zIndexOffset: 800 })
+        .bindPopup(`<b>${esc(d.fullName)}</b><br/>${d.carriedCount} commande(s) sur lui<br/>Distance resto : ${distTxt}`).addTo(adminFleetLayer);
+    } else {
+      pts.push([r.lat, r.lng]);
+    }
+    (d.route?.stops || []).forEach(s => {
+      if (Number.isFinite(s.lat) && Number.isFinite(s.lng)) {
+        pts.push([s.lat, s.lng]);
+        bounds.push([s.lat, s.lng]);
+        L.marker([s.lat, s.lng], { icon: makePinIcon(`#${s.stopIndex} ${s.orderNumber}`, '#1d4ed8') })
+          .bindPopup(`<b>Étape #${s.stopIndex} — ${s.orderNumber}</b><br/>${esc(s.customerName)}<br/>${esc(s.address)}<br/>Livreur : ${esc(d.fullName)}`).addTo(adminFleetLayer);
+      }
+    });
+    if (pts.length >= 2) {
+      L.polyline(pts, { color: col, weight: 4, dashArray: '7,7', opacity: 0.85 }).addTo(adminFleetLayer);
+    }
+  });
+
+  (adminFleet.unassignedOrders || []).forEach(o => {
+    if (o.clientLat != null && o.clientLng != null) {
+      bounds.push([Number(o.clientLat), Number(o.clientLng)]);
+      L.marker([Number(o.clientLat), Number(o.clientLng)], { icon: makePinIcon(o.orderNumber, '#d97706') })
+        .bindPopup(`<b>Non attribuée : ${o.orderNumber}</b><br/>${esc(o.customerName)}<br/>${esc(o.address)}`).addTo(adminFleetLayer);
+    }
+  });
+
+  if (bounds.length >= 2 && !adminFleetMap._fittedOnce) {
+    adminFleetMap._fittedOnce = true;
+    try { adminFleetMap.fitBounds(bounds, { padding: [36, 36], maxZoom: 15 }); } catch {}
+  }
+}
+
+function fitAdminFleetMap() {
+  if (!adminFleetMap) { initOrRefreshAdminFleetMap(); return; }
+  adminFleetMap._fittedOnce = false;
+  initOrRefreshAdminFleetMap();
+}
+
+async function adminAssignOrders(driverId, orderIds) {
+  try {
+    const r = await api('/api/admin/fleet/assign', {
+      method: 'POST',
+      body: JSON.stringify({ driverId, orderIds })
+    });
+    if (r.fleet) { adminFleet = r.fleet; renderAdminFleet(); }
+    showToast(`${orderIds.length} commande(s) attribuée(s) avec itinéraire optimisé.`);
+  } catch (err) { showToast(err.message); }
+}
+
+function adminAssignSingleToDriver(driverId) {
+  const oid = document.getElementById(`assignSel-${driverId}`)?.value;
+  if (oid) adminAssignOrders(driverId, [oid]);
+}
+
+function adminAssignBatch(batchIdx) {
+  const b = adminFleet?.suggestedBatches?.[batchIdx];
+  const driverId = document.getElementById(`batchDrvSel-${batchIdx}`)?.value;
+  if (b && driverId) adminAssignOrders(driverId, b.orderIds);
+}
+
+async function adminUnassignOrder(orderId) {
+  try {
+    const r = await api('/api/admin/fleet/unassign', { method: 'POST', body: JSON.stringify({ orderId }) });
+    if (r.fleet) { adminFleet = r.fleet; renderAdminFleet(); }
+    showToast('Commande retirée du livreur.');
+  } catch (err) { showToast(err.message); }
+}
+
+async function adminCreateDriver() {
+  try {
+    const r = await api('/api/admin/fleet/create-driver', {
+      method: 'POST',
+      body: JSON.stringify({
+        fullName: document.getElementById('ndName').value.trim(),
+        phone: document.getElementById('ndPhone').value.trim(),
+        username: document.getElementById('ndUser').value.trim(),
+        password: document.getElementById('ndPass').value
+      })
+    });
+    ['ndName', 'ndPhone', 'ndUser', 'ndPass'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+    if (r.users) { adminUsers = r.users; renderAdminUsers(); }
+    if (r.fleet) { adminFleet = r.fleet; renderAdminFleet(); }
+    showToast(`Livreur ${r.driver?.fullName || ''} créé.`);
+  } catch (err) { showToast(err.message); }
 }
 
 // --- STATISTIQUES AVANCÉES & EXPORT CSV COMPTABILITÉ ---
@@ -2010,6 +2250,7 @@ function renderAdminOrders() {
           ${badge}
         </div>
         ${o.scheduledFor ? `<div style="background:var(--amber-soft);color:var(--amber);padding:6px 10px;border-radius:8px;font-size:12px;font-weight:700;">Planifiée : ${new Date(o.scheduledFor).toLocaleString('fr-FR')}</div>` : ''}
+        ${o.driver?.name && o.fulfillmentType !== 'pickup' && o.status !== 'CANCELLED' ? `<div style="background:rgba(29,78,216,0.08);color:#1d4ed8;padding:5px 10px;border-radius:8px;font-size:12px;font-weight:700;display:flex;justify-content:space-between;align-items:center;gap:6px;"><span>Livreur : ${esc(o.driver.name)}${o.routeStopIndex ? ' • Étape #' + o.routeStopIndex : ''}</span>${o.status !== 'DELIVERED' ? `<button type="button" class="btn btn-soft btn-sm" style="padding:2px 8px;font-size:11px;" onclick="switchAdminTab('fleet')">Voir GPS</button>` : ''}</div>` : ''}
         <div style="font-size:13px;line-height:1.5;">
           <strong>${esc(o.customerName)}</strong> • <a href="tel:${esc(o.customerPhone)}" style="color:var(--brand-dark);font-weight:600;text-decoration:none;">${esc(o.customerPhone)}</a><br/>
           <span style="color:var(--muted);">${esc(o.address)} ${o.addressDetails ? '• ' + esc(o.addressDetails) : ''}</span>
@@ -3038,25 +3279,277 @@ async function adminSaveSettings() {
   } catch (err) { showToast(err.message); }
 }
 
-// ==================== ESPACE LIVREUR (WAZE METZ + OSM GPS) ====================
+// ==================== ESPACE LIVREUR (MULTI-COMMANDES + ITINÉRAIRE OPTIMISÉ + GPS FLOTTE) ====================
+let driverFleetState = null;
+let driverSelectedBatchIds = new Set();
+let driverTourMap = null;
+let driverTourLayer = null;
+let fleetGpsWatchId = null;
+let fleetSimTimer = null;
+
 async function loadDriverOrders() {
   document.getElementById('drvListSection').style.display = 'block';
   document.getElementById('drvActiveSection').style.display = 'none';
-  const res = await api('/api/driver/orders');
-  driverOrders = res.orders || [];
-  const box = document.getElementById('drvOrdersList');
-  box.innerHTML = driverOrders.length
-    ? driverOrders.map(o => `
-        <div style="border:1px solid var(--border);border-radius:12px;padding:13px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+  try {
+    const state = await api('/api/driver/fleet-state');
+    driverFleetState = state;
+    driverOrders = [...(state.carriedOrders || []), ...(state.availableOrders || [])];
+    renderDriverDashboard();
+  } catch {
+    const res = await api('/api/driver/orders').catch(() => ({ orders: [] }));
+    driverOrders = res.orders || [];
+  }
+}
+
+function renderDriverDashboard() {
+  const st = driverFleetState;
+  if (!st) return;
+
+  // 1. Barre de présence GPS flotte
+  const pTxt = document.getElementById('drvFleetPresenceText');
+  const pBtn = document.getElementById('drvFleetGpsBtn');
+  if (pTxt) {
+    if (st.driver?.driverLat != null) {
+      const distStr = st.driver.distanceToRestoKm != null ? ` • à ${st.driver.distanceToRestoKm.toFixed(1).replace('.', ',')} km du restaurant` : '';
+      pTxt.textContent = `GPS actif (${st.driver.driverLat.toFixed(4)}, ${st.driver.driverLng.toFixed(4)})${distStr}`;
+      pTxt.style.color = 'var(--brand-dark)';
+    } else {
+      pTxt.textContent = 'Partage GPS inactif — activez-le pour être visible sur la carte du restaurant';
+      pTxt.style.color = 'inherit';
+    }
+  }
+  if (pBtn) pBtn.textContent = fleetGpsWatchId !== null ? 'GPS actif (Arrêter)' : 'Activer mon GPS';
+
+  // 2. Ma tournée optimisée (commandes actuellement portées par ce livreur)
+  const tourPanel = document.getElementById('drvTourPanel');
+  const stops = st.route?.stops || [];
+  if (stops.length > 0) {
+    tourPanel.style.display = 'block';
+    document.getElementById('drvTourTitle').textContent = `Ma tournée optimisée (${stops.length} commande${stops.length > 1 ? 's' : ''})`;
+    document.getElementById('drvTourSummaryPill').textContent = `${st.route.totalKm.toFixed(1).replace('.', ',')} km • ~${st.route.totalEtaMin} min`;
+    const saved = document.getElementById('drvTourSavedHint');
+    if (saved) {
+      saved.textContent = st.route.savedKm > 0
+        ? `Itinéraire optimisé automatiquement : −${st.route.savedKm.toFixed(1).replace('.', ',')} km économisés !`
+        : 'Ordre de livraison calculé du plus proche au plus optimisé depuis votre position.';
+    }
+    const gmBtn = document.getElementById('drvMultiGmapsBtn');
+    if (gmBtn) { gmBtn.href = st.route.googleMapsMultiUrl || '#'; gmBtn.style.display = st.route.googleMapsMultiUrl ? 'inline-flex' : 'none'; }
+    const wzBtn = document.getElementById('drvNextWazeBtn');
+    if (wzBtn) { wzBtn.href = st.route.nextWazeUrl || '#'; wzBtn.style.display = st.route.nextWazeUrl ? 'inline-flex' : 'none'; }
+    const anyNotStarted = stops.some(s => s.status !== 'OUT_FOR_DELIVERY');
+    const stBtn = document.getElementById('drvStartTourBtn');
+    if (stBtn) stBtn.style.display = anyNotStarted ? 'inline-flex' : 'none';
+
+    document.getElementById('drvTourStopsList').innerHTML = stops.map(s => `
+      <div style="border:1px solid var(--border);border-left:4px solid ${s.stopIndex === 1 ? '#16a34a' : '#2563eb'};border-radius:12px;padding:12px;margin-bottom:9px;background:var(--surface-2);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <div>
-            <strong>${o.orderNumber} — ${esc(o.customerName)}</strong>
-            <div style="font-size:12px;color:var(--muted);margin-top:2px;">${esc(o.address)} • ${euro(o.total)}</div>
+            <span class="pill ${s.stopIndex === 1 ? 'pill-open' : 'pill-blue'}" style="font-size:11px;padding:2px 8px;">Étape #${s.stopIndex}</span>
+            <strong style="margin-left:6px;">${s.orderNumber} — ${esc(s.customerName)}</strong>
           </div>
-          <button class="btn btn-brand btn-sm" onclick="loadDriverOrderByTicket('${o.ticketQrToken}')">
-            ${o.status === 'OUT_FOR_DELIVERY' ? 'Reprendre' : 'Ouvrir la course →'}
-          </button>
-        </div>`).join('')
-    : '<p style="text-align:center;color:var(--muted);padding:24px;">Aucune course en attente.</p>';
+          <span style="font-size:12px;font-weight:700;color:var(--brand-dark);">+${s.legKm.toFixed(1).replace('.', ',')} km • ~${s.etaMinutes} min</span>
+        </div>
+        <div style="font-size:12.5px;color:var(--muted);margin-top:4px;">${esc(s.address)}${s.addressDetails ? ' • ' + esc(s.addressDetails) : ''}</div>
+        <div style="font-size:12px;margin-top:4px;">
+          ${s.items.map(i => `${i.qty}x ${esc(i.name)}`).join(', ')} •
+          <strong style="color:${s.paymentStatus === 'CASH_ON_DELIVERY' ? 'var(--amber)' : 'var(--brand-dark)'};">${euro(s.total)}${s.paymentStatus === 'CASH_ON_DELIVERY' ? ' — À ENCAISSER EN ESPÈCES' : ' (PAYÉ)'}</strong>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;">
+          <a href="${s.wazeUrl}" target="_blank" class="btn btn-blue btn-sm">Waze</a>
+          <a href="tel:${esc(String(s.customerPhone || '').replace(/\s+/g, ''))}" class="btn btn-soft btn-sm">Appeler</a>
+          <button type="button" class="btn btn-ink btn-sm" onclick="loadDriverOrderByTicket('${s.ticketQrToken}')">Détail / Chat / QR</button>
+          <button type="button" class="btn btn-brand btn-sm" onclick="driverCompleteStopQuick('${s.clientQrToken}','${s.orderNumber}')">✓ Livrée</button>
+        </div>
+      </div>`).join('');
+
+    setTimeout(renderDriverTourMap, 60);
+  } else {
+    tourPanel.style.display = 'none';
+  }
+
+  // 3. Lot optimal recommandé par l'algorithme
+  const sugBox = document.getElementById('drvSuggestedBatchBox');
+  const bestBatch = st.suggestedBatches?.[0];
+  if (sugBox) {
+    if (bestBatch && bestBatch.count > 0) {
+      sugBox.innerHTML = `
+        <div style="background:rgba(21,128,61,0.08);border:1px solid rgba(21,128,61,0.28);border-radius:12px;padding:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div style="font-size:12.5px;">
+            <strong style="color:var(--brand-dark);">Algo proximité : ${bestBatch.count} commande${bestBatch.count > 1 ? 's' : ''} les plus proches (${bestBatch.orderNumbers.join(' → ')})</strong>
+            <div style="color:var(--muted);margin-top:2px;">Tournée estimée : ${bestBatch.totalKm.toFixed(1).replace('.', ',')} km (~${bestBatch.totalEtaMin} min)${bestBatch.savedKm > 0 ? ` • −${bestBatch.savedKm.toFixed(1)} km économisés` : ''}</div>
+          </div>
+          <button type="button" class="btn btn-brand btn-sm" onclick="driverTakeAutoBatch()">Prendre ce lot optimal</button>
+        </div>`;
+    } else {
+      sugBox.innerHTML = '';
+    }
+  }
+
+  // 4. Liste à cases à cocher des commandes disponibles (multi-sélection)
+  const avail = st.availableOrders || [];
+  const validIds = new Set(avail.map(o => o.id));
+  for (const id of [...driverSelectedBatchIds]) { if (!validIds.has(id)) driverSelectedBatchIds.delete(id); }
+
+  const box = document.getElementById('drvOrdersList');
+  box.innerHTML = avail.length
+    ? avail.map(o => {
+        const checked = driverSelectedBatchIds.has(o.id);
+        return `
+          <div style="border:1px solid ${checked ? 'var(--brand-dark)' : 'var(--border)'};background:${checked ? 'rgba(21,128,61,0.06)' : 'transparent'};border-radius:12px;padding:12px;margin-bottom:9px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+            <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;margin:0;flex:1;min-width:210px;">
+              <input type="checkbox" style="width:18px;height:18px;margin-top:2px;" ${checked ? 'checked' : ''} onchange="driverToggleOrderPick('${o.id}', this.checked)" />
+              <div>
+                <strong>${o.orderNumber} — ${esc(o.customerName)}</strong>
+                <span class="pill ${o.status === 'READY_FOR_PICKUP' ? 'pill-open' : 'pill-amber'}" style="font-size:10.5px;padding:2px 7px;margin-left:5px;">${o.status === 'READY_FOR_PICKUP' ? 'Prête' : 'En préparation'}</span>
+                <div style="font-size:12px;color:var(--muted);margin-top:2px;">${esc(o.address)} • ${euro(o.total)}${o.paymentStatus === 'CASH_ON_DELIVERY' ? ' (Espèces)' : ''}</div>
+              </div>
+            </label>
+            <button type="button" class="btn btn-soft btn-sm" onclick="loadDriverOrderByTicket('${o.ticketQrToken}')">Ouvrir →</button>
+          </div>`;
+      }).join('')
+    : '<p style="text-align:center;color:var(--muted);padding:18px;">Aucune nouvelle commande libre au restaurant.</p>';
+
+  updateDriverBatchActionBar();
+}
+
+function driverToggleOrderPick(orderId, checked) {
+  if (checked) driverSelectedBatchIds.add(orderId);
+  else driverSelectedBatchIds.delete(orderId);
+  renderDriverDashboard();
+}
+
+function updateDriverBatchActionBar() {
+  const bar = document.getElementById('drvBatchActionBar');
+  const lbl = document.getElementById('drvSelectedCountLabel');
+  const n = driverSelectedBatchIds.size;
+  if (bar) bar.style.display = n > 0 ? 'flex' : 'none';
+  if (lbl) lbl.textContent = `${n} commande${n > 1 ? 's' : ''} sélectionnée${n > 1 ? 's' : ''}`;
+}
+
+async function driverTakeAutoBatch() {
+  try {
+    driverFleetState = await api('/api/driver/take-batch', { method: 'POST', body: JSON.stringify({ autoClosest: true, startNow: false }) });
+    driverSelectedBatchIds.clear();
+    renderDriverDashboard();
+    showToast('Lot optimal pris en charge — itinéraire calculé !');
+  } catch (err) { showToast(err.message); }
+}
+
+async function driverTakeSelectedBatch() {
+  if (!driverSelectedBatchIds.size) return;
+  try {
+    driverFleetState = await api('/api/driver/take-batch', {
+      method: 'POST',
+      body: JSON.stringify({ orderIds: [...driverSelectedBatchIds], startNow: false })
+    });
+    driverSelectedBatchIds.clear();
+    renderDriverDashboard();
+    showToast('Commandes ajoutées à votre tournée optimisée.');
+  } catch (err) { showToast(err.message); }
+}
+
+async function driverStartFullTour() {
+  try {
+    driverFleetState = await api('/api/driver/start-tour', { method: 'POST' });
+    renderDriverDashboard();
+    showToast('Tournée démarrée — tous les clients ont été notifiés !');
+    if (fleetGpsWatchId === null && navigator.geolocation) driverToggleFleetGps();
+  } catch (err) { showToast(err.message); }
+}
+
+async function driverCompleteStopQuick(clientQrToken, orderNum) {
+  if (!confirm(`Confirmer que la commande ${orderNum} a bien été livrée ?`)) return;
+  try {
+    await api(`/api/driver/complete/${clientQrToken}`, { method: 'POST' });
+    showToast(`Commande ${orderNum} livrée — itinéraire recalculé.`);
+    await loadDriverOrders();
+  } catch (err) { showToast(err.message); }
+}
+
+function renderDriverTourMap() {
+  const el = document.getElementById('driverTourMap');
+  const st = driverFleetState;
+  if (!el || el.offsetParent === null || !st?.route?.stops?.length) return;
+  const r = st.restaurant || { lat: 49.1315, lng: 6.1710 };
+  if (!driverTourMap) {
+    driverTourMap = L.map('driverTourMap').setView([r.lat, r.lng], 13);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(driverTourMap);
+    driverTourLayer = L.layerGroup().addTo(driverTourMap);
+  }
+  driverTourMap.invalidateSize();
+  driverTourLayer.clearLayers();
+
+  const pts = [];
+  L.marker([r.lat, r.lng], { icon: makePinIcon('Resto', '#111317') }).addTo(driverTourLayer);
+  const orig = st.route.origin || r;
+  pts.push([orig.lat, orig.lng]);
+  if (st.driver?.driverLat != null) {
+    L.marker([st.driver.driverLat, st.driver.driverLng], { icon: makePinIcon('Moi', '#15803d'), zIndexOffset: 900 }).addTo(driverTourLayer);
+  }
+  st.route.stops.forEach(s => {
+    if (Number.isFinite(s.lat) && Number.isFinite(s.lng)) {
+      pts.push([s.lat, s.lng]);
+      L.marker([s.lat, s.lng], { icon: makePinIcon(`#${s.stopIndex} ${s.orderNumber}`, s.stopIndex === 1 ? '#16a34a' : '#1d4ed8') })
+        .bindPopup(`<b>Étape #${s.stopIndex} — ${s.orderNumber}</b><br/>${esc(s.customerName)}<br/>${esc(s.address)}`).addTo(driverTourLayer);
+    }
+  });
+  if (pts.length >= 2) {
+    L.polyline(pts, { color: '#15803d', weight: 4, dashArray: '8,7' }).addTo(driverTourLayer);
+    try { driverTourMap.fitBounds(pts, { padding: [32, 32], maxZoom: 15 }); } catch {}
+  }
+}
+
+function driverToggleFleetGps() {
+  if (fleetGpsWatchId !== null) {
+    navigator.geolocation.clearWatch(fleetGpsWatchId);
+    fleetGpsWatchId = null;
+    api('/api/driver/presence', { method: 'POST', body: JSON.stringify({ online: false }) }).catch(() => {});
+    renderDriverDashboard();
+    showToast('Partage GPS flotte arrêté.');
+    return;
+  }
+  if (!navigator.geolocation) { showToast('GPS non disponible sur cet appareil.'); return; }
+  showToast('Activation du GPS en direct...');
+  fleetGpsWatchId = navigator.geolocation.watchPosition(
+    async (pos) => {
+      try {
+        driverFleetState = await api('/api/driver/presence', {
+          method: 'POST',
+          body: JSON.stringify({ lat: pos.coords.latitude, lng: pos.coords.longitude, online: true })
+        });
+        renderDriverDashboard();
+      } catch {}
+    },
+    (err) => showToast('Autorisez le GPS : ' + err.message),
+    { enableHighAccuracy: true, maximumAge: 4000 }
+  );
+}
+
+function driverToggleFleetSimGps() {
+  const btn = document.getElementById('drvFleetSimBtn');
+  if (fleetSimTimer) {
+    clearInterval(fleetSimTimer);
+    fleetSimTimer = null;
+    if (btn) btn.textContent = 'Simuler GPS (Test PC)';
+    return;
+  }
+  if (btn) btn.textContent = 'Arrêter simu GPS';
+  let lat = (driverFleetState?.restaurant?.lat || 49.1315) + 0.004;
+  let lng = (driverFleetState?.restaurant?.lng || 6.1710) + 0.004;
+  const tick = async () => {
+    const first = driverFleetState?.route?.stops?.[0];
+    const tLat = first?.lat || (driverFleetState?.restaurant?.lat || 49.1315);
+    const tLng = first?.lng || (driverFleetState?.restaurant?.lng || 6.1710);
+    lat += (tLat - lat) * 0.2;
+    lng += (tLng - lng) * 0.2;
+    try {
+      driverFleetState = await api('/api/driver/presence', { method: 'POST', body: JSON.stringify({ lat, lng, online: true }) });
+      renderDriverDashboard();
+    } catch {}
+  };
+  tick();
+  fleetSimTimer = setInterval(tick, 3000);
 }
 
 async function loadDriverOrderByTicket(ticketToken) {
@@ -3313,9 +3806,19 @@ function connectRoleSSE(roleChannel) {
       if (d.message?.sender !== 'restaurant') showToast(`Message ${d.orderNumber || ''} (${d.message.senderName}) : ${d.message.text}`);
     });
     roleSSE.addEventListener('store_updated', e => { adminStore = JSON.parse(e.data).store; renderAdminStoreBar(); });
+    roleSSE.addEventListener('fleet_updated', e => { adminFleet = JSON.parse(e.data).fleet; renderAdminFleet(); });
   } else if (roleChannel === 'driver') {
     roleSSE.addEventListener('order_new', () => { playChime(); if (!activeDriverOrder) loadDriverOrders(); });
     roleSSE.addEventListener('order_updated', () => { if (!activeDriverOrder) loadDriverOrders(); });
+    roleSSE.addEventListener('fleet_updated', () => { if (!activeDriverOrder) loadDriverOrders(); });
+    roleSSE.addEventListener('driver_assigned', e => {
+      const d = JSON.parse(e.data);
+      if (user && d.driverId === user.id) {
+        playChime();
+        showToast(`Le restaurant vient de vous attribuer ${d.orderCount} commande(s) !`);
+      }
+      if (!activeDriverOrder) loadDriverOrders();
+    });
   }
 }
 
