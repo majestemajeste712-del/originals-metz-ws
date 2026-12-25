@@ -706,6 +706,11 @@ async function routeByRoleAndUrl() {
     return;
   }
 
+  if (params.get('payment') === 'unpaid' || params.get('payment') === 'cancelled') {
+    history.replaceState({}, '', '/');
+    showToast('Paiement non finalisé : la commande n’est pas acceptée tant que le règlement n’a pas été versé.');
+  }
+
   if (qOrder && user) {
     if (params.get('paid') === '1') { cart = []; saveCart(); }
     await openOrderTracking(qOrder);
@@ -1389,8 +1394,13 @@ function renderTrackedOrder() {
   if (btBanner) btBanner.style.display = (o.paymentStatus === 'AWAITING_TRANSFER' && currentBankTransfer) ? 'flex' : 'none';
 
   if (o.status === 'PENDING_PAYMENT') {
-    b.textContent = o.paymentStatus === 'AWAITING_TRANSFER' ? 'Virement RIB en attente' : 'Paiement en attente';
-    b.className = 'pill pill-amber';
+    b.textContent = o.paymentStatus === 'AWAITING_TRANSFER'
+      ? 'Non acceptée — En attente du virement'
+      : 'Non acceptée — Paiement non reçu';
+    b.className = 'pill pill-closed';
+  } else if (o.status === 'CANCELLED') {
+    b.textContent = 'Annulée (non payée)';
+    b.className = 'pill pill-closed';
   } else if (o.status === 'PREPARING' || o.status === 'SCHEDULED') {
     document.getElementById('trSt1').classList.add('active');
     b.textContent = o.status === 'SCHEDULED' ? 'Planifiée' : 'En préparation';
@@ -1563,10 +1573,12 @@ function renderAdminOrders() {
       : o.status === 'OUT_FOR_DELIVERY' ? 'out'
       : o.status === 'READY_FOR_PICKUP' ? 'ready'
       : o.isLate ? 'late' : '';
+    const isUnpaidPending = o.status === 'PENDING_PAYMENT' || !['PAID', 'CASH_ON_DELIVERY'].includes(o.paymentStatus);
     const badge = o.status === 'DELIVERED' ? '<span class="pill pill-open">Livrée</span>'
+      : o.status === 'CANCELLED' ? '<span class="pill pill-closed">Annulée</span>'
       : o.status === 'OUT_FOR_DELIVERY' ? '<span class="pill pill-blue">En livraison</span>'
       : o.status === 'READY_FOR_PICKUP' ? '<span class="pill pill-open">Prête au comptoir</span>'
-      : o.status === 'PENDING_PAYMENT' ? `<span class="pill pill-amber">${o.paymentStatus === 'AWAITING_TRANSFER' ? 'Virement RIB à vérifier' : 'Paiement à vérifier'}</span>`
+      : isUnpaidPending ? `<span class="pill pill-closed">${o.paymentStatus === 'AWAITING_TRANSFER' ? 'Non acceptée — Virement à vérifier' : 'Non acceptée — Paiement non reçu'}</span>`
       : o.status === 'SCHEDULED' ? '<span class="pill pill-neutral">Planifiée</span>'
       : o.isLate ? '<span class="pill pill-closed">En retard</span>'
       : '<span class="pill pill-amber">En préparation</span>';
@@ -1588,12 +1600,15 @@ function renderAdminOrders() {
           </div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          ${o.paymentStatus === 'AWAITING_TRANSFER' ? `<button class="btn btn-amber btn-sm" onclick="adminConfirmRevolut('${o.id}')">Confirmer virement RIB reçu</button>` : ''}
-          ${o.paymentStatus === 'AWAITING_REVOLUT' ? `<button class="btn btn-amber btn-sm" onclick="adminConfirmRevolut('${o.id}')">Confirmer Revolut reçu</button>` : ''}
-          <a class="btn btn-ink btn-sm" href="/ticket/${o.id}?token=${encodeURIComponent(token)}" target="_blank">${SVG.printer} Ticket WS</a>
-          ${o.status === 'PREPARING' || o.status === 'SCHEDULED' ? `<button class="btn btn-blue btn-sm" onclick="adminSetStatus('${o.id}','READY_FOR_PICKUP')">Marquer prête</button>` : ''}
-          ${o.status === 'READY_FOR_PICKUP' ? `<button class="btn btn-soft btn-sm" onclick="adminSetStatus('${o.id}','OUT_FOR_DELIVERY')">Parti en livraison</button>` : ''}
-          ${o.status !== 'DELIVERED' ? `<button class="btn btn-brand btn-sm" onclick="adminSetStatus('${o.id}','DELIVERED')">Clôturer</button>` : ''}
+          ${isUnpaidPending && o.status !== 'CANCELLED' ? `
+            <button class="btn btn-brand btn-sm" onclick="adminConfirmRevolut('${o.id}')">Argent reçu → Accepter &amp; imprimer</button>
+            <button class="btn btn-danger-soft btn-sm" onclick="adminSetStatus('${o.id}','CANCELLED')">Refuser / Annuler</button>
+          ` : `
+            ${o.status !== 'CANCELLED' ? `<a class="btn btn-ink btn-sm" href="/ticket/${o.id}?token=${encodeURIComponent(token)}" target="_blank">${SVG.printer} Ticket WS</a>` : ''}
+            ${o.status === 'PREPARING' || o.status === 'SCHEDULED' ? `<button class="btn btn-blue btn-sm" onclick="adminSetStatus('${o.id}','READY_FOR_PICKUP')">Marquer prête</button>` : ''}
+            ${o.status === 'READY_FOR_PICKUP' ? `<button class="btn btn-soft btn-sm" onclick="adminSetStatus('${o.id}','OUT_FOR_DELIVERY')">Parti en livraison</button>` : ''}
+            ${o.status !== 'DELIVERED' && o.status !== 'CANCELLED' ? `<button class="btn btn-brand btn-sm" onclick="adminSetStatus('${o.id}','DELIVERED')">Clôturer</button>` : ''}
+          `}
         </div>
       </div>`;
   }).join('');
@@ -2358,6 +2373,18 @@ function connectRoleSSE(roleChannel) {
   if (roleSSE) roleSSE.close();
   roleSSE = new EventSource(`/api/events?channels=${roleChannel}&token=${encodeURIComponent(token)}`);
   if (roleChannel === 'admin') {
+    roleSSE.addEventListener('order_pending_payment', e => {
+      const { order, notification, unreadNotifications: uc, users: updatedUsers } = JSON.parse(e.data);
+      adminOrders = [order, ...adminOrders.filter(o => o.id !== order.id)];
+      if (updatedUsers) { adminUsers = updatedUsers; renderAdminUsers(); }
+      if (notification) {
+        adminNotifications = [notification, ...adminNotifications.filter(n => n.id !== notification.id)];
+        unreadNotifications = uc ?? (unreadNotifications + 1);
+        renderAdminNotifications();
+      }
+      renderAdminOrders();
+      showToast(`Virement RIB en attente (${order.orderNumber}) — commande NON acceptée tant que l’argent n’est pas reçu.`);
+    });
     roleSSE.addEventListener('order_new', e => {
       const { order, stats, notification, unreadNotifications: uc, users: updatedUsers } = JSON.parse(e.data);
       adminOrders = [order, ...adminOrders.filter(o => o.id !== order.id)];

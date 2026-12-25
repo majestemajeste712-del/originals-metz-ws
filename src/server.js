@@ -406,18 +406,16 @@ app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.
       const enriched = await enrichOrderWithQr(transferOrder, baseUrl);
       const notif = await db.addAdminNotification({
         type: 'order',
-        title: `Virement RIB ${transferOrder.orderNumber} — ${transferOrder.total.toFixed(2).replace('.', ',')} €`,
-        body: `${transferOrder.customerName} (${transferOrder.customerPhone}) • En attente de vérification du virement`,
+        title: `Virement RIB en attente ${transferOrder.orderNumber} — ${transferOrder.total.toFixed(2).replace('.', ',')} €`,
+        body: `${transferOrder.customerName} (${transferOrder.customerPhone}) • Commande NON acceptée tant que le virement n’est pas vérifié`,
         orderId: transferOrder.id
       });
-      realtime.emit('admin', 'order_new', {
+      realtime.emit('admin', 'order_pending_payment', {
         order: transferOrder,
-        stats: await db.getTodayStats(),
         notification: notif,
         unreadNotifications: await db.getUnreadNotificationCount(),
         users: await db.getAllUsersWithStats()
       });
-      notifier.notifyNewOrder(transferOrder, store, baseUrl).catch(() => {});
       return res.status(201).json({
         order: enriched,
         bankTransfer: {
@@ -556,11 +554,14 @@ async function verifyAndFinalizeSumUpOrder(order, baseUrl) {
 app.get('/api/sumup/success', async (req, res) => {
   try {
     const order = await db.getOrderById(req.query.order_id);
-    if (!order) return res.redirect('/');
-    await verifyAndFinalizeSumUpOrder(order, await getBaseUrl(req));
+    if (!order) return res.redirect('/?payment=unpaid');
+    const verified = await verifyAndFinalizeSumUpOrder(order, await getBaseUrl(req));
+    if (!verified || verified.paymentStatus !== 'PAID') {
+      return res.redirect('/?payment=unpaid');
+    }
     res.redirect(`/?order=${order.id}&paid=1`);
   } catch {
-    res.redirect('/');
+    res.redirect('/?payment=unpaid');
   }
 });
 
@@ -632,11 +633,14 @@ app.get('/api/stripe/success', async (req, res) => {
   try {
     const { session_id, order_id } = req.query;
     const order = (await db.getOrderById(order_id)) || (await db.getOrderByStripeSession(session_id));
-    if (!order) return res.redirect('/');
-    await verifyAndFinalizeStripeOrder(order, String(session_id || ''), await getBaseUrl(req));
+    if (!order) return res.redirect('/?payment=unpaid');
+    const verified = await verifyAndFinalizeStripeOrder(order, String(session_id || ''), await getBaseUrl(req));
+    if (!verified || verified.paymentStatus !== 'PAID') {
+      return res.redirect('/?payment=unpaid');
+    }
     res.redirect(`/?order=${order.id}&paid=1`);
   } catch {
-    res.redirect('/');
+    res.redirect('/?payment=unpaid');
   }
 });
 
@@ -704,6 +708,9 @@ app.get('/api/driver/by-ticket/:ticketQrToken', requireRole('driver', 'admin'), 
 app.post('/api/driver/scan-ticket/:ticketQrToken', requireRole('driver', 'admin'), async (req, res) => {
   const order = await db.getOrderByTicketToken(req.params.ticketQrToken);
   if (!order) return res.status(404).json({ error: 'QR Code ticket invalide.' });
+  if (!['PAID', 'CASH_ON_DELIVERY'].includes(order.paymentStatus)) {
+    return res.status(400).json({ error: 'Commande non payée : impossible de démarrer la livraison tant que le paiement n’est pas confirmé.' });
+  }
   if (order.status === 'DELIVERED') return res.status(400).json({ error: 'Déjà livrée.' });
 
   const store = await db.getStore();
@@ -952,6 +959,9 @@ app.post('/api/admin/orders/:id/status', requirePerm('canManageOrders'), async (
   if (!['SCHEDULED', 'PREPARING', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'].includes(status)) {
     return res.status(400).json({ error: 'Statut invalide.' });
   }
+  if (!['PAID', 'CASH_ON_DELIVERY'].includes(order.paymentStatus) && status !== 'CANCELLED') {
+    return res.status(400).json({ error: 'Paiement non reçu : confirmez d’abord la réception de l’argent avant d’accepter cette commande.' });
+  }
   const updated = await db.updateOrderFields(order.id, {
     status,
     isLate: status === 'PREPARING' ? order.isLate : false,
@@ -968,6 +978,9 @@ app.post('/api/admin/orders/:id/status', requirePerm('canManageOrders'), async (
 app.get('/ticket/:id', requireRole('admin', 'driver'), async (req, res) => {
   const order = await db.getOrderById(req.params.id);
   if (!order) return res.status(404).send('Commande introuvable');
+  if (!['PAID', 'CASH_ON_DELIVERY'].includes(order.paymentStatus)) {
+    return res.status(403).send('Commande non acceptée : le paiement en ligne n’a pas encore été reçu.');
+  }
   const enriched = await enrichOrderWithQr(order, await getBaseUrl(req));
   const autoprint = req.query.autoprint === '1';
   const itemsHtml = order.items.map(it => `
