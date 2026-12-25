@@ -1,0 +1,1026 @@
+const express = require('express');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const QRCode = require('qrcode');
+const db = require('./db');
+const realtime = require('./realtime');
+const printer = require('./printer');
+const security = require('./security');
+const notifier = require('./notifier');
+
+const app = express();
+const DEFAULT_PORT = Number(process.env.PORT) || 3100;
+const UPLOADS_DIR = path.join(__dirname, '..', 'public', 'uploads');
+try { if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true }); } catch {}
+
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '5mb' }));
+app.use(security.securityHeadersAndShield);
+
+// Health check (Render + UptimeRobot ping pour garder le site éveillé 24h/24 gratuitement)
+app.get('/health', (req, res) => {
+  res.json({ ok: true, db: db.getDbMode(), time: new Date().toISOString() });
+});
+
+// Images uploadées servies depuis la base de données (persistantes même sur Render Free !)
+app.get('/uploads/:filename', async (req, res, next) => {
+  const fname = path.basename(String(req.params.filename || ''));
+  if (!/^[a-zA-Z0-9._-]+$/.test(fname)) return res.status(400).end();
+  try {
+    const asset = await db.getMediaAsset(fname);
+    if (asset) {
+      const buf = Buffer.from(asset.data_b64, 'base64');
+      res.setHeader('Content-Type', asset.mime_type);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.send(buf);
+    }
+  } catch {}
+  next();
+});
+
+app.use(express.static(path.join(__dirname, '..', 'public'), {
+  maxAge: '1h',
+  setHeaders: (res, filePath) => {
+    if (/\.(html|js|css)$/i.test(filePath)) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  }
+}));
+
+// --- SÉCURITÉ & HELPERS ---
+function escapeHtml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+async function getBaseUrl(req) {
+  if (process.env.BASE_URL) return process.env.BASE_URL.replace(/\/+$/, '');
+  if (process.env.RENDER_EXTERNAL_URL) return process.env.RENDER_EXTERNAL_URL.replace(/\/+$/, '');
+  if (req && req.headers && req.headers.host) {
+    const host = String(req.headers.host);
+    if (/^[a-zA-Z0-9.-]+(:\d+)?$/.test(host)) {
+      const proto = req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
+      return `${proto}://${host}`;
+    }
+  }
+  const stored = (await db.getStore()).baseUrl;
+  return stored || `http://localhost:${DEFAULT_PORT}`;
+}
+
+function getAuthToken(req) {
+  const h = req.headers.authorization || '';
+  if (h.startsWith('Bearer ')) return h.slice(7).trim();
+  return String(req.query.token || '').trim();
+}
+
+async function requireAuth(req, res, next) {
+  try {
+    const user = await db.getUserByToken(getAuthToken(req));
+    if (!user) return res.status(401).json({ error: 'Veuillez vous connecter.' });
+    if (user.permissions?.isBlocked) return res.status(403).json({ error: 'Votre compte a été suspendu par l’administrateur.' });
+    req.user = user;
+    next();
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+function requireRole(...roles) {
+  return async (req, res, next) => {
+    try {
+      const user = await db.getUserByToken(getAuthToken(req));
+      if (!user) return res.status(401).json({ error: 'Connexion requise.' });
+      if (user.permissions?.isBlocked) return res.status(403).json({ error: 'Compte suspendu.' });
+      const hasAdminAccess = roles.includes('admin') && (user.role === 'admin' || user.permissions?.canManageOrders || user.permissions?.canManageMenu || user.permissions?.canManageStore || user.permissions?.canManageUsers);
+      const hasDriverAccess = roles.includes('driver') && (user.role === 'driver' || user.permissions?.canDeliver);
+      if (!roles.includes(user.role) && !hasAdminAccess && !hasDriverAccess) {
+        return res.status(403).json({ error: 'Permission insuffisante.' });
+      }
+      req.user = user;
+      next();
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  };
+}
+
+function requirePerm(permKey) {
+  return async (req, res, next) => {
+    try {
+      const user = await db.getUserByToken(getAuthToken(req));
+      if (!user) return res.status(401).json({ error: 'Connexion requise.' });
+      if (user.permissions?.isBlocked) return res.status(403).json({ error: 'Compte suspendu.' });
+      if (user.id === 'sys-admin' || user.permissions?.[permKey]) {
+        req.user = user;
+        return next();
+      }
+      return res.status(403).json({ error: 'Vous n’avez pas la permission pour cette action.' });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  };
+}
+
+async function geocodeAddress(address) {
+  if (!address || String(address).trim().length < 4) return null;
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(address)}`;
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'WS-Originals-Delivery/2.2' },
+      signal: AbortSignal.timeout(3500)
+    });
+    const data = await r.json();
+    if (Array.isArray(data) && data[0]) return { lat: Number(data[0].lat), lng: Number(data[0].lon) };
+  } catch {}
+  return null;
+}
+
+async function reverseGeocode(lat, lng) {
+  try {
+    const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}`;
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'WS-Originals-Delivery/2.2' },
+      signal: AbortSignal.timeout(3500)
+    });
+    const data = await r.json();
+    if (data && data.address) {
+      const a = data.address;
+      const road = [a.house_number, a.road || a.pedestrian || a.suburb].filter(Boolean).join(' ');
+      const city = [a.postcode, a.city || a.town || a.village].filter(Boolean).join(' ');
+      return [road, city].filter(Boolean).join(', ') || data.display_name;
+    }
+  } catch {}
+  return null;
+}
+
+async function enrichOrderWithQr(order, baseUrl) {
+  if (!order) return null;
+  const driverScanUrl = `${baseUrl}/?ticket=${order.ticketQrToken}`;
+  const clientCloseUrl = `${baseUrl}/?complete=${order.clientQrToken}`;
+  const [ticketQrDataUrl, clientQrDataUrl] = await Promise.all([
+    QRCode.toDataURL(driverScanUrl, { width: 240, margin: 1 }),
+    QRCode.toDataURL(clientCloseUrl, { width: 240, margin: 1 })
+  ]);
+  return { ...order, driverScanUrl, clientCloseUrl, ticketQrDataUrl, clientQrDataUrl };
+}
+
+async function dispatchOrderToKitchen(order, baseUrl) {
+  const store = await db.getStore();
+  const driverScanUrl = `${baseUrl}/?ticket=${order.ticketQrToken}`;
+  let printResult = { printed: false };
+  if (order.status === 'PREPARING' && store.printer?.autoPrint) {
+    printResult = await printer.printKitchenTicket(order, driverScanUrl);
+  }
+  const fresh = await db.getOrderById(order.id);
+  const enriched = await enrichOrderWithQr(fresh, baseUrl);
+  const summary = notifier.buildOrderSummary(fresh);
+  const notif = await db.addAdminNotification({
+    type: 'order',
+    title: summary.title,
+    body: `${fresh.customerName} (${fresh.customerPhone}) • ${(fresh.items || []).map(i => `${i.qty}x ${i.name}`).join(', ')}`,
+    orderId: fresh.id
+  });
+  realtime.emit('admin', 'order_new', {
+    order: fresh,
+    printResult,
+    stats: await db.getTodayStats(),
+    notification: notif,
+    unreadNotifications: await db.getUnreadNotificationCount(),
+    users: await db.getAllUsersWithStats()
+  });
+  if (fresh.status === 'PREPARING') {
+    realtime.emit('driver', 'order_new', { order: fresh });
+  }
+  realtime.emit(`order:${fresh.id}`, 'order_updated', { order: enriched });
+  notifier.notifyNewOrder(fresh, store, baseUrl).catch(() => {});
+  return { order: enriched, printResult };
+}
+
+// --- TEMPS RÉEL (SSE AUTHENTIFIÉ) ---
+app.get('/api/events', async (req, res) => {
+  const requested = String(req.query.channels || 'public').split(',').map(s => s.trim()).filter(Boolean);
+  const user = await db.getUserByToken(getAuthToken(req)).catch(() => null);
+  const allowed = [];
+
+  for (const ch of requested) {
+    if (ch === 'public') {
+      allowed.push('public');
+    } else if (ch === 'admin' && (user?.role === 'admin' || user?.permissions?.canManageOrders || user?.permissions?.canManageMenu || user?.permissions?.canManageStore || user?.permissions?.canManageUsers)) {
+      allowed.push('admin');
+    } else if (ch === 'driver' && (user?.role === 'driver' || user?.role === 'admin' || user?.permissions?.canDeliver)) {
+      allowed.push('driver');
+    } else if (ch.startsWith('order:') && user) {
+      const oid = ch.slice(6);
+      const ord = await db.getOrderById(oid).catch(() => null);
+      if (ord && (user.role === 'admin' || user.role === 'driver' || user.permissions?.canDeliver || user.permissions?.canManageOrders || ord.userId === user.id)) {
+        allowed.push(ch);
+      }
+    }
+  }
+  realtime.subscribe(req, res, allowed.length ? allowed : ['public']);
+});
+
+// --- GÉOCODAGE INVERSÉ ---
+app.get('/api/geo/reverse', async (req, res) => {
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+  if (Number.isNaN(lat) || Number.isNaN(lng)) return res.status(400).json({ error: 'Coordonnées invalides' });
+  const address = await reverseGeocode(lat, lng);
+  res.json({ address: address || `${lat.toFixed(5)}, ${lng.toFixed(5)}`, lat, lng });
+});
+
+// --- BOOTSTRAP UNIFIÉ ---
+app.get('/api/bootstrap', async (req, res) => {
+  try {
+    const user = await db.getUserByToken(getAuthToken(req));
+    const isAdmin = user?.role === 'admin';
+    const [store, menu, polls, reviews, myOrders] = await Promise.all([
+      db.getPublicStore(),
+      db.getMenuWithRatings(isAdmin),
+      db.getPolls(user?.id || null, isAdmin),
+      isAdmin ? db.getReviews(null) : Promise.resolve([]),
+      user ? db.getUserOrders(user.id) : Promise.resolve([])
+    ]);
+    res.json({ store, menu, polls, reviews, user, myOrders });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- AUTHENTIFICATION ---
+app.post('/api/auth/register', security.rateLimit('register', 8, 10 * 60 * 1000), async (req, res) => {
+  try {
+    let { lat, lng, address } = req.body;
+    if ((lat == null || lng == null) && address) {
+      const geo = await geocodeAddress(address);
+      if (geo) { lat = geo.lat; lng = geo.lng; }
+    }
+    const created = await db.registerClient({ ...req.body, lat, lng });
+    const notif = await db.addAdminNotification({
+      type: 'user',
+      title: `Nouveau client inscrit : ${created.user.fullName}`,
+      body: `${created.user.phone} • ${created.user.address}`
+    });
+    realtime.emit('admin', 'user_registered', {
+      user: created.user,
+      users: await db.getAllUsersWithStats(),
+      notification: notif,
+      unreadNotifications: await db.getUnreadNotificationCount()
+    });
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/login', security.rateLimit('login', 12, 5 * 60 * 1000), async (req, res) => {
+  try {
+    const result = await db.loginAccount({
+      identifier: req.body.identifier || req.body.phone || req.body.username,
+      password: req.body.password
+    });
+    res.json(result);
+  } catch (err) {
+    security.addStrike(security.getClientIp(req), 'Échec connexion (mot de passe incorrect)');
+    res.status(401).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/logout', async (req, res) => {
+  await db.logoutToken(getAuthToken(req));
+  res.json({ ok: true });
+});
+
+app.put('/api/auth/me', requireAuth, async (req, res) => {
+  try {
+    let { lat, lng, address } = req.body;
+    if (address && (lat == null || lng == null)) {
+      const geo = await geocodeAddress(address);
+      if (geo) { lat = geo.lat; lng = geo.lng; }
+    }
+    res.json({ user: await db.updateUserProfile(req.user.id, { ...req.body, lat, lng }) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// --- AVIS PRIVÉS & SONDAGES ---
+app.get('/api/reviews/:itemId', requireRole('admin'), async (req, res) => {
+  res.json({ reviews: await db.getReviews(req.params.itemId) });
+});
+
+app.post('/api/reviews', requireAuth, requirePerm('canReview'), security.rateLimit('reviews', 10, 60 * 60 * 1000), async (req, res) => {
+  try {
+    const review = await db.addReview({ menuItemId: req.body.menuItemId || null, user: req.user, rating: req.body.rating, comment: req.body.comment });
+    const allAdminReviews = await db.getReviews(null);
+    const fullRev = allAdminReviews.find(r => r.id === review.id) || review;
+    const notif = await db.addAdminNotification({
+      type: 'review',
+      title: `Nouvel avis privé (${review.rating}/5) de ${req.user.fullName}`,
+      body: `${fullRev.itemName ? `[${fullRev.itemName}] ` : ''}${review.comment}`
+    });
+    realtime.emit('admin', 'review_new', {
+      review: fullRev,
+      reviews: allAdminReviews,
+      notification: notif,
+      unreadNotifications: await db.getUnreadNotificationCount()
+    });
+    res.status(201).json({ ok: true, message: 'Merci ! Votre avis a été transmis en privé à la direction.' });
+  } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
+app.post('/api/polls/:id/vote', requireAuth, requirePerm('canReview'), async (req, res) => {
+  try {
+    const poll = await db.votePoll({ pollId: req.params.id, userId: req.user.id, optionIndex: req.body.optionIndex });
+    realtime.emit('public', 'polls_updated', { polls: await db.getPolls(null, false) });
+    res.json({ poll });
+  } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
+// --- PAIEMENT & COMMANDE (ANTI-CHEAT + REVOLUT + STRIPE) ---
+app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.inspectCheckoutAntiCheat, async (req, res) => {
+  try {
+    const { items, generalNotes, scheduledFor, paymentMethod } = req.body;
+    const store = await db.getStore();
+    const baseUrl = await getBaseUrl(req);
+
+    if (!store.isOpen && !scheduledFor) {
+      return res.status(400).json({ error: 'La boutique est fermée pour les commandes immédiates. Planifiez votre commande en avance !' });
+    }
+    if (scheduledFor) {
+      const target = new Date(scheduledFor).getTime();
+      if (Number.isNaN(target) || target < Date.now() + 10 * 60 * 1000) {
+        return res.status(400).json({ error: 'Choisissez une heure planifiée au moins 15 min à l’avance.' });
+      }
+    }
+
+    let clientLat = req.user.lat;
+    let clientLng = req.user.lng;
+    if ((clientLat == null || clientLng == null) && req.user.address) {
+      const geo = await geocodeAddress(req.user.address);
+      if (geo) {
+        clientLat = geo.lat; clientLng = geo.lng;
+        await db.updateUserProfile(req.user.id, { lat: geo.lat, lng: geo.lng });
+      }
+    }
+
+    const provider = store.paymentProvider || (store.stripeSecretKey ? 'stripe' : 'test');
+
+    if (provider === 'revolut_merchant' && store.revolutSecretKey) {
+      const pendingOrder = await db.createOrder({
+        user: req.user, items, generalNotes, scheduledFor,
+        paymentMethod: 'revolut_checkout', paymentStatus: 'PENDING',
+        clientLat, clientLng
+      });
+      const revApiBase = store.revolutSandbox ? 'https://sandbox-merchant.revolut.com' : 'https://merchant.revolut.com';
+      const revRes = await fetch(`${revApiBase}/api/orders`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${store.revolutSecretKey}`,
+          'Content-Type': 'application/json',
+          'Revolut-Api-Version': '2024-09-01'
+        },
+        body: JSON.stringify({
+          amount: Math.round(pendingOrder.total * 100),
+          currency: 'EUR',
+          merchant_order_ext_ref: pendingOrder.orderNumber,
+          description: `Commande ${pendingOrder.orderNumber} - ${store.restaurantName}`,
+          redirect_url: `${baseUrl}/api/revolut/success?order_id=${pendingOrder.id}`
+        }),
+        signal: AbortSignal.timeout(8000)
+      });
+      const revData = await revRes.json();
+      if (!revRes.ok || !revData.checkout_url) {
+        return res.status(400).json({ error: revData.message || 'Erreur API Revolut Business.' });
+      }
+      await db.updateOrderFields(pendingOrder.id, { stripeSessionId: revData.id });
+      return res.json({ checkoutUrl: revData.checkout_url, orderId: pendingOrder.id });
+    }
+
+    if (provider === 'revolut_me' && (store.revolutMeTag || store.revolutIban)) {
+      const revOrder = await db.createOrder({
+        user: req.user, items, generalNotes, scheduledFor,
+        paymentMethod: store.revolutMeTag ? 'revolut.me' : 'virement revolut',
+        paymentStatus: 'AWAITING_REVOLUT',
+        clientLat, clientLng
+      });
+      const cents = Math.round(revOrder.total * 100);
+      const revolutPayUrl = store.revolutMeTag
+        ? `https://revolut.me/${encodeURIComponent(store.revolutMeTag)}/${cents}eur/${encodeURIComponent('Commande ' + revOrder.orderNumber)}`
+        : null;
+      const enriched = await enrichOrderWithQr(revOrder, baseUrl);
+      const notif = await db.addAdminNotification({
+        type: 'order',
+        title: `Commande Revolut ${revOrder.orderNumber} — ${revOrder.total.toFixed(2).replace('.', ',')} €`,
+        body: `${revOrder.customerName} (${revOrder.customerPhone}) • En attente confirmation Revolut`,
+        orderId: revOrder.id
+      });
+      realtime.emit('admin', 'order_new', {
+        order: revOrder,
+        stats: await db.getTodayStats(),
+        notification: notif,
+        unreadNotifications: await db.getUnreadNotificationCount(),
+        users: await db.getAllUsersWithStats()
+      });
+      notifier.notifyNewOrder(revOrder, store, baseUrl).catch(() => {});
+      return res.status(201).json({
+        order: enriched,
+        revolutPayUrl,
+        revolutIban: store.revolutIban || null,
+        revolutAccountName: store.revolutAccountName || store.restaurantName
+      });
+    }
+
+    if (provider === 'stripe' && store.stripeSecretKey && store.stripeSecretKey.startsWith('sk_')) {
+      const pendingOrder = await db.createOrder({
+        user: req.user, items, generalNotes, scheduledFor,
+        paymentMethod: paymentMethod || 'stripe', paymentStatus: 'PENDING',
+        clientLat, clientLng
+      });
+
+      const params = new URLSearchParams();
+      params.append('mode', 'payment');
+      params.append('success_url', `${baseUrl}/api/stripe/success?session_id={CHECKOUT_SESSION_ID}&order_id=${pendingOrder.id}`);
+      params.append('cancel_url', `${baseUrl}/?payment=cancelled`);
+      params.append('metadata[orderId]', pendingOrder.id);
+      params.append('metadata[orderNumber]', pendingOrder.orderNumber);
+
+      pendingOrder.items.forEach((it, idx) => {
+        params.append(`line_items[${idx}][price_data][currency]`, 'eur');
+        params.append(`line_items[${idx}][price_data][product_data][name]`, it.name);
+        params.append(`line_items[${idx}][price_data][product_data][description]`, it.instructions || 'Original’s');
+        params.append(`line_items[${idx}][price_data][unit_amount]`, String(Math.round(it.price * 100)));
+        params.append(`line_items[${idx}][quantity]`, String(it.qty));
+      });
+      if (pendingOrder.deliveryFee > 0) {
+        const idx = pendingOrder.items.length;
+        params.append(`line_items[${idx}][price_data][currency]`, 'eur');
+        params.append(`line_items[${idx}][price_data][product_data][name]`, 'Frais de livraison WS');
+        params.append(`line_items[${idx}][price_data][unit_amount]`, String(Math.round(pendingOrder.deliveryFee * 100)));
+        params.append(`line_items[${idx}][quantity]`, '1');
+      }
+
+      const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${store.stripeSecretKey}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+        signal: AbortSignal.timeout(8000)
+      });
+      const stripeData = await stripeRes.json();
+      if (!stripeRes.ok) return res.status(400).json({ error: stripeData.error?.message || 'Erreur Stripe.' });
+
+      await db.updateOrderFields(pendingOrder.id, { stripeSessionId: stripeData.id });
+      return res.json({ checkoutUrl: stripeData.url, orderId: pendingOrder.id });
+    }
+
+    const order = await db.createOrder({
+      user: req.user, items, generalNotes, scheduledFor,
+      paymentMethod: (paymentMethod || 'apple_pay') + ' (test 0€)',
+      paymentStatus: 'PAID', clientLat, clientLng
+    });
+    const result = await dispatchOrderToKitchen(order, baseUrl);
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/revolut/success', async (req, res) => {
+  try {
+    const order = await db.getOrderById(req.query.order_id);
+    const store = await db.getStore();
+    if (!order || !order.stripeSessionId || !store.revolutSecretKey) return res.redirect('/');
+    if (order.paymentStatus !== 'PAID') {
+      const revApiBase = store.revolutSandbox ? 'https://sandbox-merchant.revolut.com' : 'https://merchant.revolut.com';
+      const r = await fetch(`${revApiBase}/api/orders/${encodeURIComponent(order.stripeSessionId)}`, {
+        headers: { Authorization: `Bearer ${store.revolutSecretKey}`, 'Revolut-Api-Version': '2024-09-01' },
+        signal: AbortSignal.timeout(8000)
+      });
+      const d = await r.json();
+      if (['COMPLETED', 'AUTHORISED'].includes(String(d.state || '').toUpperCase())) {
+        const prepMs = (Number(store.prepMinutesBeforeLate) || 15) * 60 * 1000;
+        const schedMs = order.scheduledFor ? new Date(order.scheduledFor).getTime() : null;
+        const targetStatus = (schedMs && schedMs > Date.now() + prepMs) ? 'SCHEDULED' : 'PREPARING';
+        const locked = await db.markOrderPaidAtomic(order.id, targetStatus);
+        if (locked) await dispatchOrderToKitchen(locked, await getBaseUrl(req));
+      }
+    }
+    res.redirect(`/?order=${order.id}&paid=1`);
+  } catch {
+    res.redirect('/');
+  }
+});
+
+async function verifyAndFinalizeStripeOrder(order, sessionId, baseUrl) {
+  const store = await db.getStore();
+  if (!order || !store.stripeSecretKey || !sessionId) return order;
+  if (order.paymentStatus === 'PAID') return order;
+  if (order.stripeSessionId !== sessionId) return null;
+
+  const r = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`, {
+    headers: { Authorization: `Bearer ${store.stripeSecretKey}` },
+    signal: AbortSignal.timeout(8000)
+  });
+  const s = await r.json();
+  const expectedCents = Math.round(order.total * 100);
+  if (s.payment_status !== 'paid' || s.metadata?.orderId !== order.id || Number(s.amount_total) !== expectedCents) {
+    return null;
+  }
+
+  const prepMs = (Number(store.prepMinutesBeforeLate) || 15) * 60 * 1000;
+  const schedMs = order.scheduledFor ? new Date(order.scheduledFor).getTime() : null;
+  const targetStatus = (schedMs && schedMs > Date.now() + prepMs) ? 'SCHEDULED' : 'PREPARING';
+
+  const locked = await db.markOrderPaidAtomic(order.id, targetStatus);
+  if (locked) await dispatchOrderToKitchen(locked, baseUrl);
+  return db.getOrderById(order.id);
+}
+
+app.get('/api/stripe/success', async (req, res) => {
+  try {
+    const { session_id, order_id } = req.query;
+    const order = (await db.getOrderById(order_id)) || (await db.getOrderByStripeSession(session_id));
+    if (!order) return res.redirect('/');
+    await verifyAndFinalizeStripeOrder(order, String(session_id || ''), await getBaseUrl(req));
+    res.redirect(`/?order=${order.id}&paid=1`);
+  } catch {
+    res.redirect('/');
+  }
+});
+
+app.post('/api/stripe/webhook', async (req, res) => {
+  try {
+    const session = req.body?.data?.object;
+    if (req.body?.type === 'checkout.session.completed' && session?.id && session?.metadata?.orderId) {
+      const order = await db.getOrderById(session.metadata.orderId);
+      if (order) await verifyAndFinalizeStripeOrder(order, session.id, await getBaseUrl(req));
+    }
+    res.json({ received: true });
+  } catch {
+    res.status(400).json({ received: false });
+  }
+});
+
+// --- SUIVI COMMANDE & CHAT ---
+app.get('/api/orders/:id', requireAuth, async (req, res) => {
+  const order = await db.getOrderById(req.params.id);
+  if (!order) return res.status(404).json({ error: 'Commande introuvable.' });
+  const canViewAny = req.user.role === 'admin' || req.user.role === 'driver' || req.user.permissions?.canDeliver || req.user.permissions?.canManageOrders;
+  if (!canViewAny && order.userId !== req.user.id) return res.status(403).json({ error: 'Accès non autorisé.' });
+  res.json({ order: await enrichOrderWithQr(order, await getBaseUrl(req)), store: await db.getPublicStore() });
+});
+
+app.post('/api/orders/:id/messages', requireAuth, requirePerm('canChat'), async (req, res) => {
+  const order = await db.getOrderById(req.params.id);
+  if (!order) return res.status(404).json({ error: 'Commande introuvable.' });
+  const canViewAny = req.user.role === 'admin' || req.user.role === 'driver' || req.user.permissions?.canDeliver || req.user.permissions?.canManageOrders;
+  if (!canViewAny && order.userId !== req.user.id) return res.status(403).json({ error: 'Accès non autorisé.' });
+  const text = String(req.body.text || '').trim();
+  if (!text) return res.status(400).json({ error: 'Message vide.' });
+  const sender = req.user.role === 'admin' ? 'restaurant' : (req.user.role === 'driver' ? 'driver' : 'client');
+  const msg = await db.addOrderMessage(order.id, { sender, senderName: req.user.fullName, text });
+  realtime.emit(`order:${order.id}`, 'chat_message', { orderId: order.id, message: msg });
+  realtime.emit('admin', 'chat_message', { orderId: order.id, orderNumber: order.orderNumber, message: msg });
+  res.status(201).json({ message: msg });
+});
+
+// --- ESPACE LIVREUR ---
+app.get('/api/driver/orders', requireRole('driver', 'admin'), async (req, res) => {
+  res.json({ orders: await db.getDriverActiveOrders() });
+});
+
+app.get('/api/driver/by-ticket/:ticketQrToken', requireRole('driver', 'admin'), async (req, res) => {
+  const order = await db.getOrderByTicketToken(req.params.ticketQrToken);
+  if (!order) return res.status(404).json({ error: 'QR Code ticket invalide.' });
+  res.json({ order: await enrichOrderWithQr(order, await getBaseUrl(req)) });
+});
+
+app.post('/api/driver/scan-ticket/:ticketQrToken', requireRole('driver', 'admin'), async (req, res) => {
+  const order = await db.getOrderByTicketToken(req.params.ticketQrToken);
+  if (!order) return res.status(404).json({ error: 'QR Code ticket invalide.' });
+  if (order.status === 'DELIVERED') return res.status(400).json({ error: 'Déjà livrée.' });
+
+  const store = await db.getStore();
+  const driver = {
+    ...(order.driver || {}),
+    name: String(req.body.driverName || req.user.fullName || 'Livreur WS').trim(),
+    phone: String(req.body.driverPhone || req.user.phone || store.phone).trim(),
+    startedAt: order.driver?.startedAt || new Date().toISOString()
+  };
+
+  await db.updateOrderFields(order.id, { status: 'OUT_FOR_DELIVERY', isLate: false, driver });
+  const msg = await db.addOrderMessage(order.id, {
+    sender: 'driver', senderName: driver.name,
+    text: `Bonjour ${order.customerName}, j’ai récupéré votre commande ${order.orderNumber}, je suis en route.`
+  });
+
+  const fresh = await db.getOrderById(order.id);
+  const enriched = await enrichOrderWithQr(fresh, await getBaseUrl(req));
+  realtime.emit(`order:${order.id}`, 'driver_on_the_way', { order: enriched });
+  realtime.emit(`order:${order.id}`, 'chat_message', { orderId: order.id, message: msg });
+  realtime.emit(`order:${order.id}`, 'order_updated', { order: enriched });
+  realtime.emit('admin', 'order_updated', { order: fresh });
+  realtime.emit('driver', 'order_updated', { order: fresh });
+  res.json({ order: enriched });
+});
+
+app.post('/api/driver/location/:ticketQrToken', requireRole('driver', 'admin'), async (req, res) => {
+  const order = await db.getOrderByTicketToken(req.params.ticketQrToken);
+  if (!order) return res.status(404).json({ error: 'Commande introuvable.' });
+  const lat = Number(req.body.lat), lng = Number(req.body.lng);
+  if (Number.isNaN(lat) || Number.isNaN(lng)) return res.status(400).json({ error: 'GPS invalide.' });
+  const driver = { ...(order.driver || {}), location: { lat, lng, updatedAt: new Date().toISOString() } };
+  await db.updateOrderFields(order.id, { driver });
+  realtime.emit(`order:${order.id}`, 'driver_location', { orderId: order.id, location: driver.location });
+  res.json({ ok: true, location: driver.location });
+});
+
+app.post('/api/driver/complete/:clientQrToken', requireRole('driver', 'admin'), async (req, res) => {
+  const order = await db.getOrderByClientToken(req.params.clientQrToken);
+  if (!order) return res.status(404).json({ error: 'QR Code client invalide.' });
+  await db.updateOrderFields(order.id, { status: 'DELIVERED', isLate: false, deliveredAt: new Date().toISOString() });
+  const msg = await db.addOrderMessage(order.id, {
+    sender: 'driver', senderName: order.driver?.name || req.user.fullName,
+    text: `Commande ${order.orderNumber} livrée et clôturée. Bon appétit !`
+  });
+  const fresh = await db.getOrderById(order.id);
+  const enriched = await enrichOrderWithQr(fresh, await getBaseUrl(req));
+  realtime.emit(`order:${order.id}`, 'order_delivered', { order: enriched });
+  realtime.emit(`order:${order.id}`, 'chat_message', { orderId: order.id, message: msg });
+  realtime.emit(`order:${order.id}`, 'order_updated', { order: enriched });
+  realtime.emit('admin', 'order_updated', { order: fresh });
+  realtime.emit('driver', 'order_updated', { order: fresh });
+  res.json({ order: enriched });
+});
+
+// --- ESPACE ADMINSHOP ---
+app.get('/api/admin/state', requireRole('admin'), async (req, res) => {
+  try {
+    const [store, menu, orders, users, polls, reviews, notifications, unreadNotifications, stats] = await Promise.all([
+      db.getSafeAdminStore(),
+      db.getMenuWithRatings(true),
+      db.getRecentPaidOrders(100),
+      db.getAllUsersWithStats(),
+      db.getPolls(req.user.id, true),
+      db.getReviews(null),
+      db.getAdminNotifications(60),
+      db.getUnreadNotificationCount(),
+      db.getTodayStats()
+    ]);
+    res.json({ store, menu, orders, users, polls, reviews, notifications, unreadNotifications, stats, security: security.getSecurityReport() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/admin/users', requirePerm('canManageUsers'), async (req, res) => {
+  res.json({ users: await db.getAllUsersWithStats() });
+});
+
+app.put('/api/admin/users/:id/permissions', requirePerm('canManageUsers'), async (req, res) => {
+  try {
+    const updated = await db.updateUserPermissions(req.params.id, {
+      role: req.body.role,
+      permissions: req.body.permissions
+    });
+    const users = await db.getAllUsersWithStats();
+    realtime.emit('admin', 'users_updated', { users });
+    res.json({ user: updated, users });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/admin/users/:id', requirePerm('canManageUsers'), async (req, res) => {
+  try {
+    await db.deleteUserAccount(req.params.id);
+    const users = await db.getAllUsersWithStats();
+    realtime.emit('admin', 'users_updated', { users });
+    res.json({ deleted: true, users });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Upload d'image produit stocké en base de données (persistant sur Render Free + disque local)
+app.post('/api/admin/upload-image', requirePerm('canManageMenu'), async (req, res) => {
+  try {
+    const dataUrl = String(req.body?.dataUrl || '');
+    const match = dataUrl.match(/^data:(image\/(jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+    if (!match) return res.status(400).json({ error: 'Format image non supporté (JPG, PNG ou WEBP requis).' });
+    const mime = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+    const ext = match[2] === 'jpeg' ? 'jpg' : match[2];
+    const b64 = match[3];
+    const buf = Buffer.from(b64, 'base64');
+    if (buf.length > 4 * 1024 * 1024) return res.status(400).json({ error: 'Image trop lourde (4 Mo max).' });
+    const filename = `prod-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+    await db.saveMediaAsset(filename, mime, b64);
+    try { fs.writeFileSync(path.join(UPLOADS_DIR, filename), buf); } catch {}
+    res.status(201).json({ url: `/uploads/${filename}` });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/admin/reviews/:id', requireRole('admin'), async (req, res) => {
+  await db.deleteReview(req.params.id);
+  const reviews = await db.getReviews(null);
+  realtime.emit('admin', 'reviews_updated', { reviews });
+  res.json({ deleted: true, reviews });
+});
+
+app.post('/api/admin/notifications/read', requireRole('admin'), async (req, res) => {
+  const unread = await db.markAdminNotificationsRead(req.body?.id || null);
+  res.json({ unreadNotifications: unread, notifications: await db.getAdminNotifications(60) });
+});
+
+app.post('/api/admin/notifications/test', requireRole('admin'), async (req, res) => {
+  const store = await db.getStore();
+  const baseUrl = await getBaseUrl(req);
+  const notif = await db.addAdminNotification({
+    type: 'test',
+    title: 'Test Notification Commande Original’s',
+    body: 'Votre système de notifications temps réel fonctionne.'
+  });
+  const external = await notifier.sendExternalPush({
+    title: 'Test Original’s WS — Notifications actives',
+    body: 'Vous recevrez une alerte instantanée sur chaque nouvelle commande client.',
+    store,
+    clickUrl: baseUrl
+  });
+  res.json({
+    ok: true,
+    notification: notif,
+    notifications: await db.getAdminNotifications(60),
+    unreadNotifications: await db.getUnreadNotificationCount(),
+    external
+  });
+});
+
+app.post('/api/admin/orders/:id/confirm-payment', requirePerm('canManageOrders'), async (req, res) => {
+  const order = await db.getOrderById(req.params.id);
+  if (!order) return res.status(404).json({ error: 'Commande introuvable.' });
+  const locked = await db.markOrderPaidAtomic(order.id, 'PREPARING');
+  if (locked) await dispatchOrderToKitchen(locked, await getBaseUrl(req));
+  res.json({ order: await db.getOrderById(order.id) });
+});
+
+app.post('/api/admin/security/unban', requirePerm('canManageStore'), (req, res) => {
+  if (req.body?.ip) security.unbanIp(String(req.body.ip));
+  res.json({ security: security.getSecurityReport() });
+});
+
+app.post('/api/admin/security/ban', requirePerm('canManageStore'), (req, res) => {
+  if (req.body?.ip) security.banIpManual(String(req.body.ip), req.body.reason || 'Banni par ADMINSHOP');
+  res.json({ security: security.getSecurityReport() });
+});
+
+app.put('/api/admin/store', requirePerm('canManageStore'), async (req, res) => {
+  await db.updateStore(req.body);
+  const [pubStore, safeAdmin] = await Promise.all([db.getPublicStore(), db.getSafeAdminStore()]);
+  realtime.emit('public', 'store_updated', { store: pubStore });
+  realtime.emit('admin', 'store_updated', { store: safeAdmin });
+  res.json({ store: safeAdmin });
+});
+
+app.patch('/api/admin/menu/:id/availability', requirePerm('canManageMenu'), async (req, res) => {
+  const item = await db.toggleMenuItemAvailability(req.params.id, req.body.available);
+  if (!item) return res.status(404).json({ error: 'Article introuvable.' });
+  const [pubMenu, adminMenu] = await Promise.all([db.getMenuWithRatings(false), db.getMenuWithRatings(true)]);
+  realtime.emit('public', 'menu_updated', { menu: pubMenu });
+  realtime.emit('admin', 'menu_updated', { menu: adminMenu });
+  res.json({ item, menu: adminMenu });
+});
+
+app.post('/api/admin/menu', requirePerm('canManageMenu'), async (req, res) => {
+  const item = await db.upsertMenuItem(req.body);
+  const [pubMenu, adminMenu] = await Promise.all([db.getMenuWithRatings(false), db.getMenuWithRatings(true)]);
+  realtime.emit('public', 'menu_updated', { menu: pubMenu });
+  realtime.emit('admin', 'menu_updated', { menu: adminMenu });
+  res.status(201).json({ item, menu: adminMenu });
+});
+
+app.put('/api/admin/menu/:id', requirePerm('canManageMenu'), async (req, res) => {
+  const item = await db.updateMenuItem(req.params.id, req.body);
+  if (!item) return res.status(404).json({ error: 'Article introuvable.' });
+  const [pubMenu, adminMenu] = await Promise.all([db.getMenuWithRatings(false), db.getMenuWithRatings(true)]);
+  realtime.emit('public', 'menu_updated', { menu: pubMenu });
+  realtime.emit('admin', 'menu_updated', { menu: adminMenu });
+  res.json({ item, menu: adminMenu });
+});
+
+app.delete('/api/admin/menu/:id', requirePerm('canManageMenu'), async (req, res) => {
+  await db.deleteMenuItem(req.params.id);
+  const [pubMenu, adminMenu] = await Promise.all([db.getMenuWithRatings(false), db.getMenuWithRatings(true)]);
+  realtime.emit('public', 'menu_updated', { menu: pubMenu });
+  realtime.emit('admin', 'menu_updated', { menu: adminMenu });
+  res.json({ deleted: true, menu: adminMenu });
+});
+
+app.post('/api/admin/polls', requireRole('admin'), async (req, res) => {
+  try {
+    const poll = await db.createPoll(req.body);
+    realtime.emit('public', 'polls_updated', { polls: await db.getPolls(null, false) });
+    res.status(201).json({ poll });
+  } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
+app.delete('/api/admin/polls/:id', requireRole('admin'), async (req, res) => {
+  await db.deletePoll(req.params.id);
+  realtime.emit('public', 'polls_updated', { polls: await db.getPolls(null, false) });
+  res.json({ deleted: true });
+});
+
+app.post('/api/admin/orders/:id/status', requirePerm('canManageOrders'), async (req, res) => {
+  const order = await db.getOrderById(req.params.id);
+  if (!order) return res.status(404).json({ error: 'Introuvable.' });
+  const { status } = req.body;
+  if (!['SCHEDULED', 'PREPARING', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'].includes(status)) {
+    return res.status(400).json({ error: 'Statut invalide.' });
+  }
+  const updated = await db.updateOrderFields(order.id, {
+    status,
+    isLate: status === 'PREPARING' ? order.isLate : false,
+    deliveredAt: status === 'DELIVERED' ? new Date().toISOString() : order.deliveredAt
+  });
+  const enriched = await enrichOrderWithQr(updated, await getBaseUrl(req));
+  realtime.emit(`order:${order.id}`, 'order_updated', { order: enriched });
+  realtime.emit('admin', 'order_updated', { order: updated });
+  realtime.emit('driver', 'order_updated', { order: updated });
+  res.json({ order: updated });
+});
+
+// --- TICKET DE CAISSE CUISINE WS ---
+app.get('/ticket/:id', requireRole('admin', 'driver'), async (req, res) => {
+  const order = await db.getOrderById(req.params.id);
+  if (!order) return res.status(404).send('Commande introuvable');
+  const enriched = await enrichOrderWithQr(order, await getBaseUrl(req));
+  const autoprint = req.query.autoprint === '1';
+  const itemsHtml = order.items.map(it => `
+    <tr>
+      <td class="qty">${Number(it.qty)}x</td>
+      <td class="name"><strong>${escapeHtml(it.name)}</strong>${it.instructions ? `<div class="inst">${escapeHtml(it.instructions)}</div>` : ''}</td>
+      <td class="price">${(Number(it.price) * Number(it.qty)).toFixed(2)} €</td>
+    </tr>
+  `).join('');
+
+  res.send(`<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8" /><title>Ticket ${escapeHtml(order.orderNumber)} — WS</title>
+  <style>
+    * { box-sizing:border-box; margin:0; padding:0; }
+    body { font-family:'Courier New',Courier,monospace; background:#e5e7eb; padding:18px; display:flex; justify-content:center; }
+    .ticket { width:80mm; background:#fff; color:#000; padding:14px; box-shadow:0 6px 24px rgba(0,0,0,0.18); }
+    .ws-head { text-align:center; border-bottom:3px solid #000; padding-bottom:10px; margin-bottom:10px; }
+    .ws-logo { font-size:44px; font-weight:900; letter-spacing:8px; background:#000; color:#fff; display:inline-block; padding:4px 20px; border-radius:4px; }
+    .ws-sub { font-size:11px; font-weight:bold; margin-top:6px; }
+    .order-box { text-align:center; border:2px solid #000; padding:8px; margin:10px 0; }
+    .order-num { font-size:26px; font-weight:900; }
+    .sched { background:#000; color:#fff; padding:5px; font-size:12px; font-weight:bold; text-align:center; margin:8px 0; }
+    .meta { font-size:12px; line-height:1.5; border-bottom:1px dashed #000; padding-bottom:8px; margin-bottom:8px; }
+    table { width:100%; border-collapse:collapse; font-size:13px; margin-bottom:10px; }
+    td { padding:5px 0; vertical-align:top; }
+    .qty { width:30px; font-weight:900; }
+    .inst { font-size:11px; font-weight:bold; background:#f3f4f6; border-left:3px solid #000; padding:3px 5px; margin-top:3px; }
+    .price { text-align:right; white-space:nowrap; font-weight:bold; }
+    .totals { border-top:2px solid #000; border-bottom:2px solid #000; padding:8px 0; margin:10px 0; font-size:13px; }
+    .trow { display:flex; justify-content:space-between; margin:3px 0; }
+    .trow.big { font-size:18px; font-weight:900; margin-top:6px; }
+    .qr-box { text-align:center; margin-top:10px; }
+    .qr-box img { width:165px; height:165px; }
+    .qr-note { font-size:11px; font-weight:bold; margin-top:4px; }
+    .no-print { margin-top:14px; text-align:center; }
+    .btn { background:#000; color:#fff; border:none; padding:10px 18px; border-radius:6px; cursor:pointer; font-family:sans-serif; font-weight:bold; }
+    @media print { body { background:#fff; padding:0; } .ticket { box-shadow:none; width:100%; } .no-print { display:none; } }
+  </style></head><body><div class="ticket">
+    <div class="ws-head"><div class="ws-logo">WS</div><div class="ws-sub">TICKET CUISINE • COMMANDE PAYÉE</div></div>
+    <div class="order-box"><div class="order-num">${escapeHtml(order.orderNumber)}</div><div><strong>${escapeHtml(order.restaurantName)}</strong></div></div>
+    ${order.scheduledFor ? `<div class="sched">PLANIFIÉE : ${escapeHtml(new Date(order.scheduledFor).toLocaleString('fr-FR'))}</div>` : ''}
+    <div class="meta">
+      <div><strong>Date :</strong> ${escapeHtml(new Date(order.createdAt).toLocaleString('fr-FR'))}</div>
+      <div><strong>Client :</strong> ${escapeHtml(order.customerName)}</div>
+      <div><strong>Tél :</strong> ${escapeHtml(order.customerPhone)}</div>
+      <div><strong>Adresse :</strong> ${escapeHtml(order.address)}</div>
+      ${order.addressDetails ? `<div><strong>Accès :</strong> ${escapeHtml(order.addressDetails)}</div>` : ''}
+      ${order.generalNotes ? `<div><strong>Note :</strong> ${escapeHtml(order.generalNotes)}</div>` : ''}
+    </div>
+    <table><tbody>${itemsHtml}</tbody></table>
+    <div class="totals">
+      <div class="trow"><span>Sous-total</span><span>${order.subtotal.toFixed(2)} €</span></div>
+      <div class="trow"><span>Livraison</span><span>${order.deliveryFee.toFixed(2)} €</span></div>
+      <div class="trow big"><span>TOTAL PAYÉ</span><span>${order.total.toFixed(2)} €</span></div>
+    </div>
+    <div class="qr-box">
+      <img src="${enriched.ticketQrDataUrl}" alt="QR Livreur" />
+      <div class="qr-note">LIVREUR : SCANNER CE QR CODE<br/>POUR DÉMARRER LA LIVRAISON + GPS</div>
+    </div>
+    <div class="no-print"><button class="btn" onclick="window.print()">Imprimer ce ticket</button></div>
+  </div>${autoprint ? '<script>window.onload=()=>setTimeout(()=>window.print(),300);</script>' : ''}</body></html>`);
+});
+
+// --- FACTURE / TICKET CLIENT WS ---
+app.get('/invoice/:id', requireAuth, async (req, res) => {
+  const order = await db.getOrderById(req.params.id);
+  if (!order) return res.status(404).send('Commande introuvable');
+  const canViewAny = req.user.role === 'admin' || req.user.role === 'driver' || req.user.permissions?.canDeliver || req.user.permissions?.canManageOrders;
+  if (!canViewAny && order.userId !== req.user.id) return res.status(403).send('Accès interdit');
+  const enriched = await enrichOrderWithQr(order, await getBaseUrl(req));
+  const itemsHtml = order.items.map(it => `
+    <tr>
+      <td><strong>${Number(it.qty)}x ${escapeHtml(it.name)}</strong>${it.instructions ? `<div style="font-size:12px;color:#64748b;">${escapeHtml(it.instructions)}</div>` : ''}</td>
+      <td style="text-align:right;font-weight:700;">${(Number(it.price) * Number(it.qty)).toFixed(2)} €</td>
+    </tr>
+  `).join('');
+  res.send(`<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Ticket ${escapeHtml(order.orderNumber)} — WS</title>
+  <style>
+    body { font-family:system-ui,sans-serif; background:#f1f5f9; padding:24px; color:#0f172a; }
+    .inv { max-width:520px; margin:0 auto; background:#fff; border-radius:16px; padding:26px; box-shadow:0 12px 32px rgba(0,0,0,0.08); }
+    .top { display:flex; justify-content:space-between; align-items:center; border-bottom:2px solid #0f172a; padding-bottom:14px; margin-bottom:18px; }
+    .ws { background:#000; color:#fff; font-weight:900; font-size:22px; padding:4px 13px; border-radius:8px; letter-spacing:3px; }
+    table { width:100%; border-collapse:collapse; margin:16px 0; }
+    td { padding:8px 0; border-bottom:1px solid #e2e8f0; }
+    .tot { font-size:18px; font-weight:900; display:flex; justify-content:space-between; margin-top:12px; }
+    .qr { text-align:center; margin-top:20px; padding-top:16px; border-top:1px dashed #cbd5e1; }
+    .btn { margin-top:16px; background:#000; color:#fff; border:none; padding:10px 18px; border-radius:10px; font-weight:700; cursor:pointer; }
+    @media print { body { background:#fff; padding:0; } .inv { box-shadow:none; } .no-print { display:none; } }
+  </style></head><body><div class="inv">
+    <div class="top">
+      <div><span class="ws">WS</span><div style="font-weight:800;margin-top:6px;">${escapeHtml(order.restaurantName)}</div></div>
+      <div style="text-align:right;font-size:13px;"><strong>TICKET ${escapeHtml(order.orderNumber)}</strong><br/>${escapeHtml(new Date(order.createdAt).toLocaleString('fr-FR'))}<br/><span style="color:#15803d;font-weight:700;">PAYÉE (${escapeHtml(order.paymentMethod.toUpperCase())})</span></div>
+    </div>
+    <div style="font-size:13px;line-height:1.6;"><strong>Client :</strong> ${escapeHtml(order.customerName)} (${escapeHtml(order.customerPhone)})<br/><strong>Livraison :</strong> ${escapeHtml(order.address)} ${order.addressDetails ? '• ' + escapeHtml(order.addressDetails) : ''}</div>
+    <table><tbody>${itemsHtml}</tbody></table>
+    <div style="display:flex;justify-content:space-between;font-size:14px;color:#475569;"><span>Sous-total</span><span>${order.subtotal.toFixed(2)} €</span></div>
+    <div style="display:flex;justify-content:space-between;font-size:14px;color:#475569;margin-top:4px;"><span>Livraison</span><span>${order.deliveryFee.toFixed(2)} €</span></div>
+    <div class="tot"><span>TOTAL TTC PAYÉ</span><span>${order.total.toFixed(2)} €</span></div>
+    <div class="qr"><img src="${enriched.clientQrDataUrl}" width="165" alt="QR Ticket" /><div style="font-size:12px;color:#475569;margin-top:6px;">Présentez ce ticket au livreur pour clôturer votre commande.</div><div class="no-print"><button class="btn" onclick="window.print()">Imprimer / Enregistrer PDF</button></div></div>
+  </div></body></html>`);
+});
+
+// --- APPLICATION UNIQUE UNIFIÉE (SPA) ---
+app.get('*', (req, res) => {
+  res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
+});
+
+// --- SURVEILLANCE AUTOMATIQUE ---
+setInterval(async () => {
+  try {
+    const store = await db.getStore();
+    const now = Date.now();
+    const prepMs = (Number(store.prepMinutesBeforeLate) || 15) * 60 * 1000;
+
+    if (!store.isOpen && store.scheduledOpenAt) {
+      const openTime = new Date(store.scheduledOpenAt).getTime();
+      if (!Number.isNaN(openTime) && now >= openTime) {
+        await db.updateStore({ isOpen: true, scheduledOpenAt: null });
+        realtime.emit('public', 'store_updated', { store: await db.getPublicStore() });
+        realtime.emit('admin', 'store_updated', { store: await db.getSafeAdminStore() });
+      }
+    }
+
+    const active = await db.getActiveKitchenAndScheduledOrders();
+    const lateOrderNumbers = [];
+
+    for (const order of active) {
+      if (order.status === 'SCHEDULED' && order.scheduledFor) {
+        const startPrepAt = new Date(order.scheduledFor).getTime() - prepMs;
+        if (now >= startPrepAt) {
+          const promoted = await db.updateOrderFields(order.id, { status: 'PREPARING' });
+          await dispatchOrderToKitchen(promoted, process.env.RENDER_EXTERNAL_URL || store.baseUrl || `http://localhost:${DEFAULT_PORT}`);
+        }
+      } else if (order.status === 'PREPARING' && order.dueAt) {
+        const due = new Date(order.dueAt).getTime();
+        if (!Number.isNaN(due) && now > due) {
+          if (!order.isLate) await db.updateOrderFields(order.id, { isLate: true });
+          lateOrderNumbers.push({ orderId: order.id, orderNumber: order.orderNumber });
+        }
+      }
+    }
+
+    if (lateOrderNumbers.length > 0) {
+      realtime.emit('admin', 'orders_late_batch', { lateOrders: lateOrderNumbers });
+    }
+  } catch (err) {
+    console.error('[CRON]', err.message);
+  }
+}, 10000);
+
+async function startServer(port) {
+  await db.init();
+  const server = app.listen(port, '0.0.0.0', () => {
+    console.log(`\n🚀 Original’s WS (${db.getDbMode().toUpperCase()}) prêt sur http://localhost:${port}\n`);
+  });
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE' && !process.env.PORT) {
+      startServer(port + 1);
+    } else {
+      console.error(err);
+      process.exit(1);
+    }
+  });
+}
+
+startServer(DEFAULT_PORT);

@@ -1,0 +1,873 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>Original’s — Commande directe WS</title>
+  <meta name="description" content="Commandez vos burgers, toastys et bowls Original’s à Metz en direct — aucun minimum, suivi Waze en temps réel." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Original’s — Commande directe" />
+  <meta property="og:description" content="Découvrez toute la carte Original’s avec photos, compositions et prix — livraison directe à Metz." />
+  <meta property="og:image" content="/images/banner.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="theme-color" content="#141517" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Original’s" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/images/icon-512.png" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <link rel="stylesheet" href="/styles.css?v=4" />
+</head>
+<body>
+  <div id="toast" class="toast"></div>
+
+  <!-- Menu Latéral (Compte + Accessibilité pour tous les utilisateurs) -->
+  <div id="drawerBackdrop" class="drawer-backdrop" onclick="closeSideDrawer()"></div>
+  <aside id="sideDrawer" class="side-drawer" aria-label="Menu principal et accessibilité">
+    <div class="drawer-head">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <div class="ws-logo">WS</div>
+        <div>
+          <div style="font-weight:700;font-size:15px;" id="drawerStoreName">Original’s</div>
+          <div style="font-size:11.5px;color:var(--muted);" id="drawerUserSub">Invité</div>
+        </div>
+      </div>
+      <button class="close-x" onclick="closeSideDrawer()" aria-label="Fermer le menu">&times;</button>
+    </div>
+
+    <div class="drawer-body">
+      <!-- Compte & Navigation -->
+      <div>
+        <div class="drawer-section-title">Mon compte</div>
+        <div id="drawerAccountLinks"></div>
+      </div>
+
+      <!-- Accessibilité & Affichage -->
+      <div>
+        <div class="drawer-section-title">Accessibilité &amp; Affichage</div>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">Thème visuel</div>
+        <div class="seg" style="margin-bottom:12px;">
+          <button id="accThemeLight" onclick="setA11y('theme','light')">Clair</button>
+          <button id="accThemeDark" onclick="setA11y('theme','dark')">Sombre</button>
+          <button id="accThemeContrast" onclick="setA11y('theme','contrast')">Contraste +</button>
+        </div>
+
+        <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">Taille du texte</div>
+        <div class="seg" style="margin-bottom:10px;">
+          <button id="accSizeNormal" onclick="setA11y('textSize','normal')">Normal</button>
+          <button id="accSizeLg" onclick="setA11y('textSize','lg')">Grand</button>
+          <button id="accSizeXl" onclick="setA11y('textSize','xl')">Très grand</button>
+        </div>
+
+        <div class="toggle-row">
+          <span>Police espacée (lecture facile)</span>
+          <label class="switch"><input id="accReadable" type="checkbox" onchange="setA11y('readableFont', this.checked)" /><span class="slider"></span></label>
+        </div>
+        <div class="toggle-row">
+          <span>Réduire les animations</span>
+          <label class="switch"><input id="accReduceMotion" type="checkbox" onchange="setA11y('reduceMotion', this.checked)" /><span class="slider"></span></label>
+        </div>
+        <div class="toggle-row">
+          <span>Sons de l’application</span>
+          <label class="switch"><input id="accSounds" type="checkbox" checked onchange="setA11y('soundsEnabled', this.checked)" /><span class="slider"></span></label>
+        </div>
+      </div>
+
+      <!-- Raccourcis Boutique -->
+      <div>
+        <div class="drawer-section-title">Original’s Metz</div>
+        <button class="drawer-link" onclick="closeSideDrawer(); openInstallModal()">
+          <span class="drawer-link-left">
+            <svg class="ico" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+            Installer l’application
+          </span>
+        </button>
+        <a id="drawerCallResto" href="tel:0699658594" class="drawer-link">
+          <span class="drawer-link-left">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+            Appeler le restaurant
+          </span>
+        </a>
+        <button class="drawer-link" onclick="closeSideDrawer(); openStoreReviewModal()">
+          <span class="drawer-link-left">
+            <svg class="ico" viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+            Envoyer un avis privé
+          </span>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Bandeau Installation App -->
+  <div id="pwaBar" class="pwa-bar">
+    <span id="pwaText">Ajoutez <strong>Original’s</strong> sur votre écran d’accueil pour commander en un geste.</span>
+    <button id="pwaInstallBtn" class="btn btn-brand btn-sm" style="display:none;" onclick="installPWA()">Installer</button>
+    <button class="btn btn-soft btn-sm" style="background:rgba(255,255,255,0.14);color:#fff;border:none;" onclick="dismissPWA()">Fermer</button>
+  </div>
+
+  <!-- Alerte Nouvelle Commande (ADMIN) -->
+  <div id="newOrderAlert" class="new-order-alert">
+    <span id="newOrderAlertText">Nouvelle commande reçue</span>
+    <button class="btn btn-ink btn-sm" onclick="acknowledgeNewOrderAlarm()">OK, j’ai vu (couper la sonnerie)</button>
+  </div>
+
+  <!-- Alerte Retard (ADMIN) -->
+  <div id="lateAlert" class="late-alert">
+    <span id="lateAlertText">Commande en retard</span>
+    <button class="btn btn-soft btn-sm" onclick="muteLateAlarm()">Couper 2 min</button>
+  </div>
+
+  <!-- Barre supérieure -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="icon-btn" onclick="openSideDrawer()" title="Menu, Compte & Accessibilité" aria-label="Ouvrir le menu">
+          <svg class="ico ico-lg" viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+        <div class="brand" onclick="goHome()">
+          <div class="ws-logo">WS</div>
+          <div>
+            <div class="brand-title" id="navStoreName">Original’s</div>
+            <div class="brand-sub" id="navSubtitle">Livraison directe • Aucun minimum</div>
+          </div>
+        </div>
+      </div>
+      <div class="nav-group" id="navActions"></div>
+    </div>
+  </header>
+
+  <!-- ==================== VUE 1 : BOUTIQUE CLIENT ==================== -->
+  <div id="viewClient">
+    <div class="hero-wrap">
+      <div class="hero-card">
+        <img src="/images/banner.jpg" alt="Original's Metz" />
+        <div class="hero-overlay">
+          <div class="hero-top">
+            <span id="heroStatusPill" class="pill pill-open"><span class="status-dot" style="background:#16a34a;"></span> Ouvert aux commandes</span>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <a id="heroCallResto" href="tel:0699658594" class="pill pill-glass" style="text-decoration:none;">
+                <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+                Appeler
+              </a>
+              <a href="#communitySection" class="pill pill-glass" style="text-decoration:none;">Sondages &amp; Avis</a>
+            </div>
+          </div>
+          <div class="hero-bottom">
+            <div>
+              <h1 id="heroTitle">Original’s</h1>
+              <div class="hero-meta" id="heroMeta">55 Avenue De Thionville, 57050 Metz • 17:00 – 04:30 • Livraison 5,00 € • Aucun minimum</div>
+            </div>
+            <div id="heroRatingPill" class="pill pill-glass" style="cursor:pointer;" onclick="openStoreReviewModal()">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              Donner un avis
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="closedNotice" class="notice-banner"><div class="notice-inner" id="closedNoticeText"></div></div>
+
+    <div class="container">
+      <div class="search-bar">
+        <svg class="ico search-icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="searchInput" class="search-input" type="text" placeholder="Rechercher un burger, toasty, bowl, frites, dessert..." oninput="renderMenu()" />
+      </div>
+      <div id="catsBar" class="cats"></div>
+      <div id="menuContainer"></div>
+
+      <!-- Sondages & Avis Privé -->
+      <div id="communitySection" class="community-grid">
+        <div class="panel">
+          <h3><span>Sondages Original’s</span><span style="font-size:12px;color:var(--muted);font-weight:500;">Votre choix compte</span></h3>
+          <div id="pollsContainer"></div>
+        </div>
+        <div class="panel">
+          <h3><span>Votre avis privé</span><span style="font-size:11.5px;color:var(--muted);font-weight:500;">Direction uniquement</span></h3>
+          <div id="reviewsContainer"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== VUE 2 : SUIVI COMMANDE CLIENT ==================== -->
+  <div id="viewOrderTrack" class="container" style="display:none;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;flex-wrap:wrap;gap:10px;">
+      <button class="btn btn-soft" onclick="goHome()">← Retour à la carte</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <a id="trWazeOpenBtn" href="#" target="_blank" class="btn btn-soft">Ouvrir dans Waze</a>
+        <a id="trCallRestoBtn" href="tel:0699658594" class="btn btn-ink">Appeler le restaurant</a>
+      </div>
+    </div>
+
+    <div class="track-layout">
+      <div>
+        <div class="panel" style="margin-bottom:16px;">
+          <h3>
+            <span id="trOrderNum">Commande WS</span>
+            <span id="trStatusBadge" class="pill pill-open">En préparation</span>
+          </h3>
+          <div class="step-row">
+            <div id="trSt1" class="step-pill">1. Préparation</div>
+            <div id="trSt2" class="step-pill">2. Prête</div>
+            <div id="trSt3" class="step-pill">3. En route</div>
+            <div id="trSt4" class="step-pill">4. Livrée</div>
+          </div>
+
+          <div id="trDriverStrip" class="eta-strip" style="display:none;">
+            <div>
+              <strong id="trDriverName">Votre livreur est en route</strong>
+              <div id="trEtaText" style="font-size:12px;margin-top:2px;">Localisation GPS en direct sur Metz</div>
+            </div>
+            <a id="trCallDriverBtn" href="tel:" class="btn btn-brand btn-sm">Appeler le livreur</a>
+          </div>
+
+          <div class="seg" style="margin-bottom:10px;">
+            <button id="cMapTabWaze" class="active" onclick="switchClientMapMode('waze')">Carte Waze (Metz)</button>
+            <button id="cMapTabLive" onclick="switchClientMapMode('osm')">Suivi trajet GPS</button>
+          </div>
+
+          <div id="clientWazeWrap" class="map-box">
+            <iframe id="clientWazeFrame" class="waze-iframe" src="" allowfullscreen loading="lazy" title="Carte Waze Metz"></iframe>
+          </div>
+          <div id="clientMap" class="map-box" style="display:none;"></div>
+        </div>
+
+        <div class="panel">
+          <h3>Discussion avec votre livreur</h3>
+          <div id="trChatFeed" class="chat-feed"></div>
+          <div style="display:flex;gap:8px;">
+            <input id="trChatInput" type="text" placeholder="Écrire un message au livreur (digicode, étage, précisions...)" onkeydown="if(event.key==='Enter') sendClientChat()" />
+            <button class="btn btn-ink" onclick="sendClientChat()">Envoyer</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Ticket de caisse unique avec QR code directement intégré -->
+      <div>
+        <div class="receipt-card">
+          <div class="receipt-head">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <div class="ws-logo">WS</div>
+              <div>
+                <div style="font-weight:700;font-size:15px;" id="trTicketStore">Original’s</div>
+                <div style="font-size:11.5px;color:var(--muted);">Ticket de caisse &amp; Facture</div>
+              </div>
+            </div>
+            <a id="trInvoiceBtn" href="#" target="_blank" class="btn btn-soft btn-sm">Imprimer</a>
+          </div>
+          <div id="trMeta" style="font-size:12.5px;color:var(--muted);line-height:1.6;margin-bottom:12px;"></div>
+          <div id="trItems"></div>
+          <div style="border-top:1px solid var(--border);margin-top:10px;padding-top:10px;font-size:13.5px;">
+            <div style="display:flex;justify-content:space-between;color:var(--muted);"><span>Sous-total</span><span id="trSub"></span></div>
+            <div style="display:flex;justify-content:space-between;color:var(--muted);margin-top:4px;"><span>Livraison</span><span id="trFee"></span></div>
+            <div style="display:flex;justify-content:space-between;font-size:17px;font-weight:800;margin-top:8px;color:var(--brand-dark);"><span>Total payé</span><span id="trTotal"></span></div>
+          </div>
+          <div class="receipt-qr-footer">
+            <img id="trClientQr" src="" alt="QR Code du ticket" />
+            <div style="font-size:12px;color:var(--muted);margin-top:8px;">QR code du ticket — à présenter au livreur lors de la remise.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== VUE 3 : ESPACE ADMINSHOP ==================== -->
+  <div id="viewAdmin" class="role-shell" style="display:none;">
+    <div id="audioUnlockBanner" style="background:var(--amber-soft);border:1px solid rgba(180,83,9,0.3);color:var(--amber);border-radius:12px;padding:12px 15px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;cursor:pointer;" onclick="enableAdminAlertsAndAudio(true)">
+      <div style="font-size:13px;"><strong>Alertes sonores et notifications en attente</strong> — cliquez ici pour activer la sonnerie forte des commandes et les notifications système.</div>
+      <button class="btn btn-amber btn-sm">Activer son &amp; notifications</button>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px;">
+      <div class="panel" style="padding:14px;"><div style="font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;">Commandes du jour</div><div id="statTodayCount" style="font-size:24px;font-weight:800;margin-top:4px;">0</div></div>
+      <div class="panel" style="padding:14px;"><div style="font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;">Chiffre du jour</div><div id="statTodayRev" style="font-size:24px;font-weight:800;color:var(--brand-dark);margin-top:4px;">0,00 €</div></div>
+      <div class="panel" style="padding:14px;"><div style="font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;">Panier moyen</div><div id="statAvg" style="font-size:24px;font-weight:800;margin-top:4px;">0,00 €</div></div>
+      <div class="panel" style="padding:14px;cursor:pointer;" onclick="switchAdminTab('users', document.getElementById('tabBtnUsers'))"><div style="font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;">Clients inscrits</div><div id="statUsersCount" style="font-size:24px;font-weight:800;color:var(--blue);margin-top:4px;">0</div></div>
+    </div>
+
+    <div class="panel" style="margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+      <div>
+        <div style="font-size:11px;font-weight:700;color:var(--muted);letter-spacing:0.06em;text-transform:uppercase;">Espace Gestion • ADMINSHOP</div>
+        <div id="admStoreStatus" style="font-size:18px;font-weight:700;margin-top:2px;">Boutique ouverte</div>
+        <div id="admSchedStatus" style="font-size:12px;color:var(--amber);font-weight:600;"></div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button id="admNotifBtn" class="btn btn-soft btn-sm" onclick="openAdminNotifModal()">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          Notifications <span id="admNotifBadge" class="badge-dot" style="display:none;">0</span>
+        </button>
+        <button id="admSoundBtn" class="btn btn-soft btn-sm" onclick="enableAdminAlertsAndAudio(true)">Tester le son</button>
+        <button id="admToggleOpenBtn" class="btn btn-danger btn-sm" onclick="adminToggleOpen()">Fermer la boutique</button>
+        <div style="display:flex;gap:6px;align-items:center;background:var(--surface-2);padding:4px 8px;border-radius:10px;">
+          <input id="admSchedOpenInput" type="datetime-local" style="padding:5px 8px;width:auto;font-size:12px;" />
+          <button class="btn btn-soft btn-sm" onclick="adminScheduleOpen()">Planifier</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="tabs-bar">
+      <button id="tabBtnOrders" class="tab-btn active" onclick="switchAdminTab('orders',this)">Commandes (<span id="admOrdBadge">0</span>)</button>
+      <button id="tabBtnUsers" class="tab-btn" onclick="switchAdminTab('users',this)">Utilisateurs &amp; Permissions (<span id="admUsersBadge">0</span>)</button>
+      <button id="tabBtnMenu" class="tab-btn" onclick="switchAdminTab('menu',this)">Menu, Photos &amp; Ruptures</button>
+      <button id="tabBtnPolls" class="tab-btn" onclick="switchAdminTab('polls',this)">Avis privés (<span id="admRevBadge">0</span>) &amp; Sondages</button>
+      <button id="tabBtnSecurity" class="tab-btn" onclick="switchAdminTab('security',this)">Anti-Cheat (<span id="admSecBadge">0</span>)</button>
+      <button id="tabBtnSettings" class="tab-btn" onclick="switchAdminTab('settings',this)">Réglages &amp; Revolut</button>
+    </div>
+
+    <div id="admTab-orders"><div id="admOrdersGrid" class="orders-grid"></div></div>
+
+    <div id="admTab-users" style="display:none;">
+      <div class="panel">
+        <h3>
+          <span>Clients, comptes &amp; gestion des permissions</span>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <select id="admUsersRoleFilter" style="width:auto;padding:7px 10px;font-size:12px;" onchange="renderAdminUsers()">
+              <option value="all">Tous les comptes</option>
+              <option value="client">Clients</option>
+              <option value="staff">Staff (Admin &amp; Livreur)</option>
+            </select>
+            <input id="admUsersSearch" style="max-width:240px;padding:7px 11px;font-size:13px;" type="text" placeholder="Rechercher nom, tél, adresse..." oninput="renderAdminUsers()" />
+          </div>
+        </h3>
+        <div id="admUsersSummary" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;"></div>
+        <div id="admUsersList"></div>
+      </div>
+    </div>
+
+    <div id="admTab-menu" style="display:none;">
+      <div class="panel" style="margin-bottom:16px;">
+        <h3>
+          <span>Catalogue &amp; stock en direct</span>
+          <input id="admMenuSearch" style="max-width:250px;padding:7px 11px;font-size:13px;" type="text" placeholder="Filtrer un produit..." oninput="renderAdminMenu()" />
+        </h3>
+        <div id="admMenuList"></div>
+      </div>
+      <div class="panel">
+        <h3>Ajouter un produit au catalogue</h3>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;">
+          <div><label>Nom du produit</label><input id="nmName" type="text" placeholder="Ex : Burger Truffe" /></div>
+          <div><label>Prix (€)</label><input id="nmPrice" type="number" step="0.1" placeholder="14.50" /></div>
+          <div><label>Catégorie</label><input id="nmCat" type="text" value="Les Original’s 🍔" /></div>
+        </div>
+        <label>Composition / Description</label>
+        <input id="nmDesc" type="text" placeholder="Steak frais, cheddar affiné, sauce maison..." />
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:4px;">
+          <div>
+            <label>Photo depuis votre téléphone / PC</label>
+            <input id="nmImgFile" type="file" accept="image/*" style="padding:7px;" onchange="handleProductPhotoSelect(this, 'nmImg', 'nmImgPrev')" />
+          </div>
+          <div>
+            <label>Ou lien URL d’image</label>
+            <input id="nmImg" type="text" placeholder="https://..." oninput="document.getElementById('nmImgPrev').src=this.value||''" />
+          </div>
+        </div>
+        <img id="nmImgPrev" src="" alt="" style="display:none;width:96px;height:72px;object-fit:cover;border-radius:10px;margin-top:8px;border:1px solid var(--border);" />
+        <div><button class="btn btn-brand" style="margin-top:12px;" onclick="adminAddMenu()">Ajouter au catalogue</button></div>
+      </div>
+    </div>
+
+    <div id="admTab-polls" style="display:none;">
+      <div class="community-grid" style="margin-top:0;">
+        <div class="panel">
+          <h3>Créer un sondage</h3>
+          <label>Question</label>
+          <input id="npQuestion" type="text" placeholder="Ex : Quel dessert souhaitez-vous cette semaine ?" />
+          <label>Choix (1 par ligne)</label>
+          <textarea id="npOptions" rows="4" placeholder="Tiramisu Pistache&#10;Cookie Nutella&#10;Brownie Caramel"></textarea>
+          <button class="btn btn-brand" style="margin-top:12px;" onclick="adminCreatePoll()">Publier le sondage</button>
+          <hr style="border-color:var(--border);margin:16px 0;" />
+          <h3>Sondages actifs</h3>
+          <div id="admPollsList"></div>
+        </div>
+        <div class="panel">
+          <h3><span>Avis clients privés</span><span id="admReviewsAvg" style="font-size:12px;color:var(--amber);font-weight:700;"></span></h3>
+          <div id="admReviewsList"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="admTab-security" style="display:none;">
+      <div class="community-grid" style="margin-top:0;">
+        <div class="panel">
+          <h3>IP bloquées (Anti-Cheat)</h3>
+          <div id="admBansList" style="font-size:13px;"></div>
+        </div>
+        <div class="panel">
+          <h3>Journal des tentatives bloquées</h3>
+          <div id="admSecLogs" style="max-height:380px;overflow-y:auto;font-size:12px;"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="admTab-settings" style="display:none;">
+      <div class="panel" style="max-width:740px;">
+        <h3>Configuration Boutique, Compte Revolut, Son &amp; Imprimante</h3>
+        <label>Nom du restaurant</label><input id="asName" type="text" />
+        <label>Téléphone du restaurant</label><input id="asPhone" type="text" />
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div><label>Frais de livraison (€)</label><input id="asFee" type="number" step="0.1" /></div>
+          <div><label>Alarme retard après (minutes)</label><input id="asLate" type="number" min="1" /></div>
+        </div>
+
+        <hr style="border-color:var(--border);margin:18px 0;" />
+        <h4 style="margin-bottom:6px;font-size:15px;">Compte de réception de l’argent (Revolut / Stripe)</h4>
+        <label>Mode d’encaissement actif</label>
+        <select id="asPayProvider" onchange="togglePayProviderFields()" oninput="togglePayProviderFields()">
+          <option value="test">Mode Test gratuit (0 € prélevé)</option>
+          <option value="revolut_me">Mon compte Revolut (Revtag @... et/ou IBAN Revolut)</option>
+          <option value="revolut_merchant">Revolut Business (API Merchant — Apple Pay / Visa / Revolut Pay)</option>
+          <option value="stripe">Stripe Checkout (virement automatique sur votre IBAN Revolut)</option>
+        </select>
+
+        <div id="payBox-revolut_me" style="display:none;background:var(--surface-2);padding:14px;border-radius:12px;margin-top:10px;border:1px solid var(--border);">
+          <label style="margin-top:0;">Nom du titulaire / Boutique sur Revolut</label>
+          <input id="asRevName" type="text" placeholder="Ex : Original’s Metz" />
+          <label>Votre Revtag Revolut (trouvé dans l’app Revolut en haut à gauche, ex : monpseudo)</label>
+          <input id="asRevTag" type="text" placeholder="Ex : originalsmetz" oninput="updateRevTagPreview()" />
+          <div id="revTagPreview" style="font-size:12px;color:var(--brand-dark);font-weight:600;margin-top:4px;"></div>
+          <label>Votre IBAN Revolut (FR76... ou LT... — optionnel mais recommandé)</label>
+          <input id="asRevIban" type="text" placeholder="Ex : FR76 2823 3000 0123 4567 8901 234" />
+          <div style="font-size:11.5px;color:var(--muted);margin-top:6px;">Renseignez votre Revtag et/ou votre IBAN Revolut puis cliquez sur « Enregistrer la configuration » en bas.</div>
+        </div>
+
+        <div id="payBox-revolut_merchant" style="display:none;background:var(--surface-2);padding:14px;border-radius:12px;margin-top:10px;border:1px solid var(--border);">
+          <label style="margin-top:0;">Clé secrète Revolut Business Merchant API</label>
+          <input id="asRevKey" type="password" placeholder="sk_..." />
+          <label style="display:flex;align-items:center;gap:8px;margin-top:8px;cursor:pointer;">
+            <input id="asRevSandbox" type="checkbox" style="width:auto;" /> Mode Sandbox Revolut (Test)
+          </label>
+        </div>
+
+        <div id="payBox-stripe" style="display:none;background:var(--surface-2);padding:14px;border-radius:12px;margin-top:10px;border:1px solid var(--border);">
+          <label style="margin-top:0;">Clé secrète Stripe (sk_test_... ou sk_live_...)</label>
+          <input id="asStripe" type="password" placeholder="sk_test_..." />
+          <div style="font-size:11.5px;color:var(--muted);margin-top:6px;">Dans Stripe → Paramètres → Comptes bancaires, entrez votre IBAN Revolut pour recevoir automatiquement vos ventes dessus.</div>
+        </div>
+
+        <hr style="border-color:var(--border);margin:18px 0;" />
+        <h4 style="margin-bottom:6px;font-size:15px;">Sonnerie des commandes &amp; Notifications Admin</h4>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div>
+            <label>Sonnerie cuisine</label>
+            <select id="asRingtone" onchange="previewSelectedRingtone()">
+              <option value="uber_pro">Tablette Resto Pro (mélodie claire)</option>
+              <option value="bell_service">Cloche Comptoir (3 coups forts)</option>
+              <option value="rush_alert">Alarme Rush Cuisine (haute intensité)</option>
+            </select>
+          </div>
+          <div>
+            <label>Volume (<span id="asVolLabel">100%</span>)</label>
+            <input id="asVolume" type="range" min="0.3" max="1" step="0.05" value="1" oninput="document.getElementById('asVolLabel').textContent=Math.round(this.value*100)+'%'" />
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px;">
+          <label style="display:flex;align-items:center;gap:8px;margin:0;cursor:pointer;">
+            <input id="asRepeatRing" type="checkbox" style="width:auto;" checked /> Répéter la sonnerie jusqu’à validation
+          </label>
+          <button type="button" class="btn btn-soft btn-sm" onclick="previewSelectedRingtone()">Écouter</button>
+          <button type="button" class="btn btn-soft btn-sm" onclick="requestAdminBrowserNotif(true)">Activer notifs PC / Samsung</button>
+        </div>
+        <div id="admBrowserNotifState" style="font-size:12px;color:var(--muted);margin-top:6px;"></div>
+
+        <div style="background:var(--surface-2);padding:12px;border-radius:12px;margin-top:12px;">
+          <strong style="font-size:13px;">Notifications Push téléphone (même site fermé)</strong>
+          <label>Topic ntfy.sh (app gratuite ntfy sur Samsung / iPhone)</label>
+          <input id="asNtfyTopic" type="text" placeholder="Ex : originals-metz-9842" />
+          <label>Webhook Discord (optionnel)</label>
+          <input id="asDiscordWebhook" type="password" placeholder="https://discord.com/api/webhooks/..." />
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div><label>Telegram Bot Token</label><input id="asTgToken" type="password" placeholder="123456:ABC..." /></div>
+            <div><label>Telegram Chat ID</label><input id="asTgChatId" type="text" placeholder="Ex : 987654321" /></div>
+          </div>
+          <button type="button" class="btn btn-ink btn-sm" style="margin-top:10px;" onclick="adminSendTestNotification()">Envoyer une notification de test</button>
+        </div>
+
+        <hr style="border-color:var(--border);margin:18px 0;" />
+        <h4 style="margin-bottom:6px;font-size:15px;">Imprimante thermique (Ticket WS)</h4>
+        <label>Mode d’impression automatique</label>
+        <select id="asPrintMode">
+          <option value="browser_auto">Impression navigateur automatique (80mm WS)</option>
+          <option value="network">Imprimante réseau ESC/POS (IP:9100)</option>
+          <option value="windows">Imprimante Windows locale / USB</option>
+        </select>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div><label>IP imprimante réseau</label><input id="asPrintHost" type="text" /></div>
+          <div><label>Port réseau</label><input id="asPrintPort" type="number" /></div>
+        </div>
+        <label>Nom imprimante Windows</label><input id="asPrintWin" type="text" />
+        <button class="btn btn-brand" style="margin-top:16px;padding:12px 20px;" onclick="adminSaveSettings()">Enregistrer la configuration</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== VUE 4 : ESPACE LIVREUR ==================== -->
+  <div id="viewDriver" class="role-shell" style="display:none;">
+    <div id="drvListSection">
+      <div class="panel" style="margin-bottom:16px;">
+        <h3>Scanner le QR code d’un ticket cuisine</h3>
+        <p style="font-size:13px;color:var(--muted);margin-bottom:10px;">Scannez le ticket pour prendre la course, activer votre GPS et notifier le client.</p>
+        <button class="btn btn-ink" onclick="driverToggleCamera('ticket')">Ouvrir la caméra</button>
+        <div id="drvQrTicket" style="margin-top:10px;"></div>
+      </div>
+      <div class="panel">
+        <h3>Courses disponibles et en cours</h3>
+        <div id="drvOrdersList"></div>
+      </div>
+    </div>
+
+    <div id="drvActiveSection" style="display:none;">
+      <button class="btn btn-soft" style="margin-bottom:14px;" onclick="driverBackToList()">← Toutes les courses</button>
+      <div class="track-layout">
+        <div>
+          <div class="panel" style="margin-bottom:16px;">
+            <h3><span id="drvOrdTitle">Course WS</span><span id="drvOrdBadge" class="pill pill-open">En cours</span></h3>
+            <div id="drvOrdInfo" style="font-size:13px;line-height:1.65;background:var(--surface-2);padding:12px;border-radius:10px;margin-bottom:12px;"></div>
+            <button id="drvStartBtn" class="btn btn-brand" style="width:100%;padding:12px;" onclick="driverStartWithGps()">Démarrer la course &amp; activer le GPS</button>
+            <div id="drvGpsStatus" style="text-align:center;font-size:12px;color:var(--brand-dark);font-weight:600;margin-top:8px;"></div>
+            <button id="drvSimGpsBtn" class="btn btn-soft" style="width:100%;margin-top:8px;display:none;" onclick="driverToggleSimGps()">Simuler trajet GPS (Test PC)</button>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+              <a id="drvWazeBtn" href="#" target="_blank" class="btn btn-blue">Itinéraire Waze</a>
+              <a id="drvCallClientBtn" href="tel:" class="btn btn-brand">Appeler le client</a>
+            </div>
+            <a id="drvCallRestoBtn" href="tel:" class="btn btn-soft" style="width:100%;margin-top:8px;">Appeler le restaurant</a>
+          </div>
+          <div class="panel">
+            <h3>Carte Waze (Metz) &amp; Trajet</h3>
+            <div class="seg" style="margin-bottom:10px;">
+              <button id="dMapTabWaze" class="active" onclick="switchDriverMapMode('waze')">Carte Waze</button>
+              <button id="dMapTabLive" onclick="switchDriverMapMode('osm')">Carte GPS</button>
+            </div>
+            <div id="driverWazeWrap" class="map-box">
+              <iframe id="driverWazeFrame" class="waze-iframe" src="" allowfullscreen loading="lazy" title="Carte Waze Livreur"></iframe>
+            </div>
+            <div id="driverMap" class="map-box" style="display:none;"></div>
+          </div>
+        </div>
+        <div>
+          <div class="panel" style="margin-bottom:16px;">
+            <h3>Messages au client</h3>
+            <div class="chips">
+              <span class="chip" onclick="driverQuickMsg('Bonjour, je suis en bas de chez vous.')">Je suis en bas</span>
+              <span class="chip" onclick="driverQuickMsg('J’arrive dans 2 minutes.')">J’arrive dans 2 min</span>
+              <span class="chip" onclick="driverQuickMsg('Je ne trouve pas l’entrée, pouvez-vous m’appeler ?')">Entrée introuvable</span>
+            </div>
+            <div id="drvChatFeed" class="chat-feed"></div>
+            <div style="display:flex;gap:8px;">
+              <input id="drvChatInput" type="text" placeholder="Message au client..." onkeydown="if(event.key==='Enter') sendDriverChat()" />
+              <button class="btn btn-ink" onclick="sendDriverChat()">Envoyer</button>
+            </div>
+          </div>
+          <div class="panel">
+            <h3>Clôturer la livraison</h3>
+            <button class="btn btn-soft" style="width:100%;" onclick="driverToggleCamera('client')">Scanner le QR code du ticket client</button>
+            <div id="drvQrClient" style="margin-top:10px;"></div>
+            <button class="btn btn-brand" style="width:100%;margin-top:10px;" onclick="driverCompleteOrder()">Confirmer la remise &amp; clôturer</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Panier Flottant -->
+  <div id="cartFloat" class="cart-float">
+    <div>
+      <div style="font-size:12px;opacity:0.75;"><span id="cfCount">0</span> article(s) • Livraison <span id="cfFee">5,00 €</span></div>
+      <div style="font-size:19px;font-weight:800;" id="cfTotal">0,00 €</div>
+    </div>
+    <button class="btn btn-brand" style="padding:11px 20px;" onclick="openCheckoutModal()">Voir le panier →</button>
+  </div>
+
+  <!-- ==================== MODALS ==================== -->
+  <!-- Modal Produit -->
+  <div id="itemModal" class="overlay">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="pmTitle">Produit</h3>
+        <button class="close-x" onclick="closeModal('itemModal')">&times;</button>
+      </div>
+      <img id="pmImg" src="" style="width:100%;height:185px;object-fit:cover;border-radius:12px;margin-bottom:12px;" alt="" />
+      <div class="seg">
+        <button id="pmTabOrder" class="active" onclick="switchProductTab('order')">Commander</button>
+        <button id="pmTabReviews" onclick="switchProductTab('reviews')">Donner un avis</button>
+      </div>
+
+      <div id="pmPaneOrder">
+        <p id="pmDesc" style="font-size:13px;color:var(--muted);line-height:1.5;margin-bottom:8px;"></p>
+        <div id="pmPrice" style="font-size:19px;font-weight:800;margin-bottom:10px;"></div>
+        <div id="pmCustomWrap">
+          <label>Retirer ou ajuster un ingrédient</label>
+          <div id="pmIngChips" class="chips"></div>
+          <label>Choisir ou changer la sauce</label>
+          <div id="pmSauceChips" class="chips"></div>
+        </div>
+        <label>Instructions pour la cuisine (optionnel)</label>
+        <textarea id="pmFreeNote" rows="2" placeholder="Ex : Sans tomate, sauce à part, bien cuit..."></textarea>
+        <div style="display:flex;align-items:center;gap:12px;margin-top:16px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button class="btn btn-soft btn-sm" onclick="changePmQty(-1)">−</button>
+            <strong id="pmQty" style="min-width:22px;text-align:center;">1</strong>
+            <button class="btn btn-soft btn-sm" onclick="changePmQty(1)">+</button>
+          </div>
+          <button class="btn btn-ink" style="flex:1;padding:12px;" onclick="addCurrentItemToCart()">Ajouter • <span id="pmBtnTotal">0,00 €</span></button>
+        </div>
+      </div>
+
+      <div id="pmPaneReviews" style="display:none;">
+        <div style="background:var(--surface-2);border-radius:10px;padding:10px 12px;font-size:12px;color:var(--muted);margin-bottom:12px;">
+          Avis confidentiel : seul le gérant d’Original’s peut consulter votre message.
+        </div>
+        <label>Votre note</label>
+        <div class="stars-picker" id="itemStarPicker"></div>
+        <textarea id="itemRevComment" rows="3" placeholder="Votre avis sur ce produit..."></textarea>
+        <button class="btn btn-brand" style="width:100%;margin-top:10px;" onclick="submitItemReview()">Envoyer mon avis</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Modifier Produit (Admin) -->
+  <div id="editProductModal" class="overlay">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Modifier le produit</h3>
+        <button class="close-x" onclick="closeModal('editProductModal')">&times;</button>
+      </div>
+      <div style="display:flex;gap:12px;align-items:center;margin-bottom:12px;">
+        <img id="epImgPrev" src="" alt="" style="width:84px;height:84px;object-fit:cover;border-radius:10px;border:1px solid var(--border);background:var(--surface-2);" />
+        <div style="flex:1;">
+          <label style="margin-top:0;">Changer la photo (depuis téléphone / PC)</label>
+          <input id="epImgFile" type="file" accept="image/*" style="padding:6px;font-size:12px;" onchange="handleProductPhotoSelect(this, 'epImg', 'epImgPrev')" />
+        </div>
+      </div>
+      <label>Ou lien URL de l’image</label>
+      <input id="epImg" type="text" placeholder="https://..." oninput="document.getElementById('epImgPrev').src=this.value" />
+      <label>Nom du produit</label>
+      <input id="epName" type="text" />
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div><label>Prix (€)</label><input id="epPrice" type="number" step="0.05" /></div>
+        <div><label>Catégorie</label><input id="epCat" type="text" /></div>
+      </div>
+      <label>Description / Composition</label>
+      <textarea id="epDesc" rows="3"></textarea>
+      <div class="toggle-row" style="margin-top:8px;">
+        <span>Afficher badge « Populaire »</span>
+        <label class="switch"><input id="epPopular" type="checkbox" /><span class="slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <span>En stock (disponible à la commande)</span>
+        <label class="switch"><input id="epAvailable" type="checkbox" /><span class="slider"></span></label>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:16px;">
+        <button class="btn btn-brand" style="flex:1;" onclick="saveEditedProduct()">Enregistrer</button>
+        <button class="btn btn-danger-soft" onclick="deleteEditedProduct()">Supprimer</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Permissions Utilisateur (Admin) -->
+  <div id="userPermModal" class="overlay">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="permUserTitle">Gérer les permissions</h3>
+        <button class="close-x" onclick="closeModal('userPermModal')">&times;</button>
+      </div>
+      <div id="permUserSub" style="font-size:12.5px;color:var(--muted);margin-bottom:12px;"></div>
+      <label>Rôle du compte</label>
+      <select id="permRoleSelect" onchange="applyRolePresetToPerms()">
+        <option value="client">Client (commande &amp; suivi)</option>
+        <option value="driver">Livreur (courses, scan QR &amp; GPS)</option>
+        <option value="admin">Co-Admin (gestion boutique)</option>
+      </select>
+      <div style="margin-top:12px;">
+        <div class="toggle-row"><span>Peut passer des commandes</span><label class="switch"><input id="pCanOrder" type="checkbox" /><span class="slider"></span></label></div>
+        <div class="toggle-row"><span>Peut envoyer des avis &amp; voter aux sondages</span><label class="switch"><input id="pCanReview" type="checkbox" /><span class="slider"></span></label></div>
+        <div class="toggle-row"><span>Peut utiliser le chat livraison</span><label class="switch"><input id="pCanChat" type="checkbox" /><span class="slider"></span></label></div>
+        <div class="toggle-row"><span>Accès Livreur (scanner QR &amp; GPS)</span><label class="switch"><input id="pCanDeliver" type="checkbox" /><span class="slider"></span></label></div>
+        <div class="toggle-row"><span>Gérer les commandes (cuisine / prête / clôturer)</span><label class="switch"><input id="pCanManageOrders" type="checkbox" /><span class="slider"></span></label></div>
+        <div class="toggle-row"><span>Modifier le menu (noms, prix, photos, ruptures)</span><label class="switch"><input id="pCanManageMenu" type="checkbox" /><span class="slider"></span></label></div>
+        <div class="toggle-row"><span>Modifier la boutique &amp; réglages (Revolut, ouverture)</span><label class="switch"><input id="pCanManageStore" type="checkbox" /><span class="slider"></span></label></div>
+        <div class="toggle-row"><span>Gérer les utilisateurs &amp; permissions</span><label class="switch"><input id="pCanManageUsers" type="checkbox" /><span class="slider"></span></label></div>
+        <div class="toggle-row"><span style="color:var(--danger);font-weight:600;">Suspendre / bloquer ce compte</span><label class="switch"><input id="pIsBlocked" type="checkbox" /><span class="slider"></span></label></div>
+      </div>
+      <button class="btn btn-brand" style="width:100%;margin-top:16px;padding:12px;" onclick="saveUserPermissions()">Enregistrer les permissions</button>
+    </div>
+  </div>
+
+  <!-- Modal Compte / Connexion / Inscription -->
+  <div id="authModal" class="overlay">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="authModalTitle">Compte</h3>
+        <button class="close-x" onclick="closeModal('authModal')">&times;</button>
+      </div>
+      <div id="authGuestPane">
+        <div class="seg">
+          <button id="atLogin" class="active" onclick="switchAuthPane('login')">Se connecter</button>
+          <button id="atReg" onclick="switchAuthPane('register')">Créer un compte</button>
+        </div>
+        <div id="loginBox">
+          <label>Téléphone ou Identifiant</label>
+          <input id="lIdent" type="text" placeholder="Ex : 06 12 34 56 78" />
+          <label>Mot de passe</label>
+          <input id="lPass" type="password" placeholder="Votre mot de passe" onkeydown="if(event.key==='Enter') doLogin()" />
+          <div id="lErr" style="color:var(--danger);font-size:12px;font-weight:600;margin-top:8px;"></div>
+          <button class="btn btn-ink" style="width:100%;padding:12px;margin-top:14px;" onclick="doLogin()">Se connecter</button>
+        </div>
+        <div id="regBox" style="display:none;">
+          <label>Prénom &amp; Nom *</label>
+          <input id="rName" type="text" placeholder="Ex : Karim Benali" />
+          <label>Numéro de téléphone *</label>
+          <input id="rPhone" type="tel" placeholder="06 12 34 56 78" />
+          <label>Adresse de livraison complète *</label>
+          <div style="display:flex;gap:6px;">
+            <input id="rAddr" type="text" placeholder="7 Rue Louis Forest, 57050 Metz" />
+            <button class="btn btn-soft btn-sm" type="button" onclick="geolocateAddress('rAddr','regGeoState')">GPS</button>
+          </div>
+          <div id="regGeoState" style="font-size:11.5px;color:var(--brand-dark);font-weight:600;margin-top:3px;"></div>
+          <label>Digicode / Étage / Bâtiment (optionnel)</label>
+          <input id="rDetails" type="text" placeholder="Bât B, 2e étage, code 4582" />
+          <label>Mot de passe *</label>
+          <input id="rPass" type="password" placeholder="Choisissez un mot de passe" />
+          <div id="rErr" style="color:var(--danger);font-size:12px;font-weight:600;margin-top:8px;"></div>
+          <button class="btn btn-brand" style="width:100%;padding:12px;margin-top:14px;" onclick="doRegister()">Créer mon compte</button>
+        </div>
+      </div>
+
+      <div id="authUserPane" style="display:none;">
+        <div style="background:var(--surface-2);padding:11px 12px;border-radius:10px;font-size:13px;margin-bottom:10px;">
+          Compte : <strong id="upRoleLabel"></strong> (<span id="upPhone"></span>)
+        </div>
+        <label>Nom complet</label><input id="upName" type="text" />
+        <label>Téléphone</label><input id="upPhoneInput" type="tel" />
+        <label>Adresse de livraison</label>
+        <div style="display:flex;gap:6px;">
+          <input id="upAddr" type="text" />
+          <button class="btn btn-soft btn-sm" type="button" onclick="geolocateAddress('upAddr','profGeoState')">GPS</button>
+        </div>
+        <div id="profGeoState" style="font-size:11.5px;color:var(--brand-dark);font-weight:600;margin-top:3px;"></div>
+        <label>Digicode / Étage</label><input id="upDetails" type="text" />
+        <div style="display:flex;gap:8px;margin-top:14px;">
+          <button class="btn btn-ink" style="flex:1;" onclick="saveUserProfile()">Enregistrer</button>
+          <button class="btn btn-danger-soft" onclick="doLogout()">Déconnexion</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Panier & Paiement -->
+  <div id="checkoutModal" class="overlay">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Votre commande</h3>
+        <button class="close-x" onclick="closeModal('checkoutModal')">&times;</button>
+      </div>
+      <div id="coUserBox" style="background:var(--surface-2);padding:11px 12px;border-radius:10px;font-size:13px;margin-bottom:12px;"></div>
+      <div id="coItemsList"></div>
+      <label>Note générale (optionnel)</label>
+      <input id="coNotes" type="text" placeholder="Ex : Appeler en bas, ne pas sonner..." />
+      <label>Livraison souhaitée</label>
+      <div class="seg" style="margin-top:4px;">
+        <button id="coNowBtn" class="active" onclick="setSchedMode('now')">Dès que possible</button>
+        <button id="coLaterBtn" onclick="setSchedMode('later')">Planifier en avance</button>
+      </div>
+      <div id="coSchedWrap" style="display:none;margin-bottom:10px;">
+        <input id="coSchedInput" type="datetime-local" />
+      </div>
+      <label>Moyen de paiement</label>
+      <div class="pay-grid">
+        <div class="pay-opt active" data-pm="apple_pay" onclick="pickPay(this)">Apple Pay</div>
+        <div class="pay-opt" data-pm="visa" onclick="pickPay(this)">Carte / Visa</div>
+        <div class="pay-opt" data-pm="revolut" onclick="pickPay(this)">Revolut</div>
+      </div>
+      <div style="background:var(--surface-2);border-radius:12px;padding:12px;font-size:13px;margin-bottom:12px;">
+        <div style="display:flex;justify-content:space-between;"><span>Sous-total</span><span id="coSub"></span></div>
+        <div style="display:flex;justify-content:space-between;margin-top:4px;"><span>Livraison</span><span id="coFee"></span></div>
+        <div style="display:flex;justify-content:space-between;font-size:17px;font-weight:800;margin-top:8px;border-top:1px solid var(--border);padding-top:8px;">
+          <span>Total à payer</span><span id="coTotal" style="color:var(--brand-dark);"></span>
+        </div>
+      </div>
+      <div id="coErr" style="color:var(--danger);font-size:12px;font-weight:600;margin-bottom:8px;"></div>
+      <button id="coPayBtn" class="btn btn-brand" style="width:100%;padding:13px;font-size:14.5px;" onclick="submitCheckout()">Payer et commander</button>
+      <div id="coPayHint" style="font-size:11.5px;color:var(--muted);text-align:center;margin-top:7px;"></div>
+    </div>
+  </div>
+
+  <!-- Modal Mes Commandes -->
+  <div id="myOrdersModal" class="overlay">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Mes commandes</h3>
+        <button class="close-x" onclick="closeModal('myOrdersModal')">&times;</button>
+      </div>
+      <div id="myOrdersList"></div>
+    </div>
+  </div>
+
+  <!-- Modal Avis Privé -->
+  <div id="storeRevModal" class="overlay">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Laisser un avis privé</h3>
+        <button class="close-x" onclick="closeModal('storeRevModal')">&times;</button>
+      </div>
+      <div style="background:var(--surface-2);border-radius:10px;padding:10px 12px;font-size:12px;color:var(--muted);margin-bottom:10px;">
+        Seule la direction d’Original’s peut consulter votre avis.
+      </div>
+      <label>Votre note</label>
+      <div class="stars-picker" id="storeStarPicker"></div>
+      <label>Votre commentaire</label>
+      <textarea id="storeRevText" rows="3" placeholder="Qualité des burgers, rapidité de livraison, remarques..."></textarea>
+      <button class="btn btn-brand" style="width:100%;margin-top:14px;" onclick="submitStoreReview()">Envoyer en privé</button>
+    </div>
+  </div>
+
+  <!-- Modal Notifications Admin -->
+  <div id="adminNotifModal" class="overlay">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Notifications</h3>
+        <button class="close-x" onclick="closeModal('adminNotifModal')">&times;</button>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+        <button class="btn btn-soft btn-sm" onclick="requestAdminBrowserNotif(true)">Activer notifs navigateur</button>
+        <button class="btn btn-soft btn-sm" onclick="markAllAdminNotifsRead()">Tout marquer comme lu</button>
+      </div>
+      <div id="adminNotifList" style="max-height:420px;overflow-y:auto;"></div>
+    </div>
+  </div>
+
+  <!-- Modal Installation Application -->
+  <div id="installAppModal" class="overlay">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Installer l’application Original’s</h3>
+        <button class="close-x" onclick="closeModal('installAppModal')">&times;</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:12px;background:var(--surface-2);padding:12px;border-radius:12px;margin-bottom:14px;">
+        <img src="/images/icon-192.png" width="52" height="52" style="border-radius:11px;" alt="WS" />
+        <div><strong>Original’s — WS</strong><div style="font-size:12px;color:var(--muted);">S’installe gratuitement sur votre écran d’accueil sans App Store ni Play Store.</div></div>
+      </div>
+      <button id="modalNativeInstallBtn" class="btn btn-brand" style="width:100%;padding:12px;margin-bottom:12px;display:none;" onclick="installPWA()">Installer maintenant</button>
+      <div style="font-size:13px;line-height:1.6;">
+        <div style="margin-bottom:10px;padding:10px;border:1px solid var(--border);border-radius:10px;">
+          <strong>Samsung (Samsung Internet) :</strong><br/>
+          Touchez la flèche de téléchargement en haut dans la barre d’adresse, ou le menu <strong>≡ → Ajouter la page à → Écran d’accueil</strong>.
+        </div>
+        <div style="margin-bottom:10px;padding:10px;border:1px solid var(--border);border-radius:10px;">
+          <strong>Android / Samsung (Google Chrome) :</strong><br/>
+          Touchez les <strong>3 points ⋮</strong> en haut à droite → <strong>Installer l’application</strong>.
+        </div>
+        <div style="padding:10px;border:1px solid var(--border);border-radius:10px;">
+          <strong>iPhone (Safari) :</strong><br/>
+          Touchez <strong>Partager</strong> en bas au centre → <strong>Sur l’écran d’accueil</strong>.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js?v=5"></script>
+</body>
+</html>

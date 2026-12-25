@@ -1,0 +1,2379 @@
+/* === WS ORIGINAL'S — APPLICATION UNIFIÉE (Client • Gestion • Livreur) === */
+const QUICK_ING = ['Sans tomate', 'Sans oignon', 'Sans salade', 'Sans cornichon', 'Sans fromage', 'Bien cuit', 'Sauce à part'];
+const QUICK_SAUCES = ['Algérienne', 'Samouraï', 'Biggy', 'Blanche', 'Ketchup', 'Mayo', 'Barbecue', 'Curry', 'Harissa'];
+
+// Icônes SVG minimalistes (aspect naturel, sans surcharge d'emojis)
+const SVG = {
+  user: '<svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+  bag: '<svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>',
+  phone: '<svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>',
+  edit: '<svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>',
+  shield: '<svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+  logout: '<svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
+  download: '<svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+  printer: '<svg class="ico ico-sm" viewBox="0 0 24 24"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>',
+  sliders: '<svg class="ico ico-sm" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/></svg>',
+  truck: '<svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>',
+  trash: '<svg class="ico ico-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>'
+};
+
+// Stockage sécurisé (compatible WebView Snapchat / Instagram / Navigation privée)
+const memStore = {};
+const safeStorage = {
+  get(k) { try { return localStorage.getItem(k); } catch { return memStore[k] ?? null; } },
+  set(k, v) { memStore[k] = String(v); try { localStorage.setItem(k, String(v)); } catch {} },
+  remove(k) { delete memStore[k]; try { localStorage.removeItem(k); } catch {} }
+};
+
+// Préférences d'accessibilité utilisateur
+let a11y = { theme: 'light', textSize: 'normal', readableFont: false, reduceMotion: false, soundsEnabled: true };
+try {
+  const saved = JSON.parse(safeStorage.get('ws_a11y_v1') || 'null');
+  if (saved) a11y = { ...a11y, ...saved };
+} catch {}
+
+let token = safeStorage.get('ws_auth_token') || '';
+let user = null;
+let store = null;
+let menu = [];
+let polls = [];
+let reviews = [];
+let myOrders = [];
+let cart = [];
+try { cart = JSON.parse(safeStorage.get('ws_cart_v2') || '[]'); } catch { cart = []; }
+let activeCat = 'Tout';
+let activeWorkspace = 'auto'; // 'auto' | 'client' | 'admin' | 'driver'
+
+// Admin state
+let adminStore = null;
+let adminOrders = [];
+let adminUsers = [];
+let adminPolls = [];
+let adminNotifications = [];
+let unreadNotifications = 0;
+let editingProductId = null;
+let permTargetUserId = null;
+let audioCtx = null;
+let lateMutedUntil = 0;
+let unackedOrderIds = new Set();
+let continuousRingTimer = null;
+let titleFlashTimer = null;
+const DEFAULT_DOC_TITLE = 'Original’s — Commande directe WS';
+
+// Order tracking state (Client)
+let trackedOrder = null;
+let clientMap = null;
+let clientMapMode = 'waze';
+let cRestoMarker = null;
+let cHomeMarker = null;
+let cDriverMarker = null;
+let cRouteLine = null;
+let orderSSE = null;
+
+// Driver state
+let driverOrders = [];
+let activeDriverOrder = null;
+let driverMap = null;
+let driverMapMode = 'waze';
+let dHomeMarker = null;
+let dDriverMarker = null;
+let dRouteLine = null;
+let gpsWatchId = null;
+let simGpsTimer = null;
+let html5Qr = null;
+
+// Modals state
+let pmItem = null;
+let pmQty = 1;
+let pmIngs = new Set();
+let pmSauces = new Set();
+let itemRatingVal = 5;
+let storeRatingVal = 5;
+let geoCoords = { lat: null, lng: null };
+let schedMode = 'now';
+let payMethod = 'apple_pay';
+let pendingAfterAuth = null;
+let publicSSE = null;
+let roleSSE = null;
+let deferredInstallPrompt = null;
+
+// --- UTILS & PERMISSIONS ---
+function euro(v) { return Number(v || 0).toFixed(2).replace('.', ',') + ' €'; }
+function esc(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function hasAdminAccess(u) {
+  if (!u) return false;
+  const p = u.permissions || {};
+  return u.role === 'admin' || p.canManageOrders || p.canManageMenu || p.canManageStore || p.canManageUsers;
+}
+function hasDriverAccess(u) {
+  if (!u) return false;
+  return u.role === 'driver' || Boolean(u.permissions?.canDeliver);
+}
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  if (!t) return;
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => t.classList.remove('show'), 4200);
+}
+
+function haversineKm(lat1, lng1, lat2, lng2) {
+  const R = 6371;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLng = (lng2 - lng1) * Math.PI / 180;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function makePinIcon(label, bg) {
+  return L.divIcon({
+    className: '',
+    html: `<div style="min-width:34px;height:34px;padding:0 8px;border-radius:999px;background:${bg};color:#fff;border:2.5px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,0.3);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;white-space:nowrap;">${label}</div>`,
+    iconSize: [34, 34],
+    iconAnchor: [17, 17]
+  });
+}
+
+async function api(url, opts = {}) {
+  const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const r = await fetch(url, { ...opts, headers });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || 'Erreur serveur');
+  return d;
+}
+
+// --- ACCESSIBILITÉ & MENU LATÉRAL ---
+function applyA11y() {
+  document.body.classList.remove('theme-dark', 'theme-contrast', 'readable-font', 'reduce-motion');
+  document.documentElement.classList.remove('text-lg', 'text-xl');
+  if (a11y.theme === 'dark') document.body.classList.add('theme-dark');
+  if (a11y.theme === 'contrast') document.body.classList.add('theme-contrast');
+  if (a11y.textSize === 'lg') document.documentElement.classList.add('text-lg');
+  if (a11y.textSize === 'xl') document.documentElement.classList.add('text-xl');
+  if (a11y.readableFont) document.body.classList.add('readable-font');
+  if (a11y.reduceMotion) document.body.classList.add('reduce-motion');
+
+  const syncBtn = (id, active) => { const el = document.getElementById(id); if (el) el.classList.toggle('active', active); };
+  syncBtn('accThemeLight', a11y.theme === 'light');
+  syncBtn('accThemeDark', a11y.theme === 'dark');
+  syncBtn('accThemeContrast', a11y.theme === 'contrast');
+  syncBtn('accSizeNormal', a11y.textSize === 'normal');
+  syncBtn('accSizeLg', a11y.textSize === 'lg');
+  syncBtn('accSizeXl', a11y.textSize === 'xl');
+  const syncChk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = Boolean(val); };
+  syncChk('accReadable', a11y.readableFont);
+  syncChk('accReduceMotion', a11y.reduceMotion);
+  syncChk('accSounds', a11y.soundsEnabled);
+}
+
+function setA11y(key, val) {
+  a11y[key] = val;
+  safeStorage.set('ws_a11y_v1', JSON.stringify(a11y));
+  applyA11y();
+}
+
+function openSideDrawer() {
+  renderSideDrawerAccount();
+  document.getElementById('drawerBackdrop').classList.add('open');
+  document.getElementById('sideDrawer').classList.add('open');
+}
+
+function closeSideDrawer() {
+  document.getElementById('drawerBackdrop').classList.remove('open');
+  document.getElementById('sideDrawer').classList.remove('open');
+}
+
+function renderSideDrawerAccount() {
+  const sn = document.getElementById('drawerStoreName');
+  const us = document.getElementById('drawerUserSub');
+  const box = document.getElementById('drawerAccountLinks');
+  const callLink = document.getElementById('drawerCallResto');
+  if (sn) sn.textContent = store?.restaurantName || 'Original’s';
+  if (callLink && store?.phone) callLink.href = 'tel:' + String(store.phone).replace(/\s+/g, '');
+
+  if (!user) {
+    if (us) us.textContent = 'Non connecté';
+    box.innerHTML = `
+      <button class="drawer-link" onclick="closeSideDrawer(); openAuthModal('login')">
+        <span class="drawer-link-left">${SVG.user} Se connecter</span>
+      </button>
+      <button class="drawer-link" onclick="closeSideDrawer(); openAuthModal('register')">
+        <span class="drawer-link-left">${SVG.edit} Créer un compte client</span>
+      </button>`;
+    return;
+  }
+
+  const roleTxt = user.role === 'admin' ? 'Administrateur' : (user.role === 'driver' ? 'Livreur' : 'Client');
+  if (us) us.textContent = `${user.fullName} • ${roleTxt}`;
+
+  let html = `
+    <button class="drawer-link" onclick="closeSideDrawer(); openAuthModal()">
+      <span class="drawer-link-left">${SVG.user} Gérer mon compte &amp; adresse</span>
+    </button>
+    <button class="drawer-link" onclick="closeSideDrawer(); openMyOrders()">
+      <span class="drawer-link-left">${SVG.bag} Mes commandes (${myOrders.length})</span>
+    </button>`;
+
+  if (hasAdminAccess(user)) {
+    html += `
+      <button class="drawer-link" onclick="closeSideDrawer(); switchWorkspace('admin')">
+        <span class="drawer-link-left">${SVG.sliders} Espace Gestion (Cuisine)</span>
+      </button>`;
+  }
+  if (hasDriverAccess(user)) {
+    html += `
+      <button class="drawer-link" onclick="closeSideDrawer(); switchWorkspace('driver')">
+        <span class="drawer-link-left">${SVG.truck} Espace Livreur (GPS &amp; Scan)</span>
+      </button>`;
+  }
+  if (hasAdminAccess(user) || hasDriverAccess(user)) {
+    html += `
+      <button class="drawer-link" onclick="closeSideDrawer(); switchWorkspace('client')">
+        <span class="drawer-link-left">${SVG.bag} Voir la boutique client</span>
+      </button>`;
+  }
+  html += `
+    <button class="drawer-link" style="color:var(--danger);" onclick="closeSideDrawer(); doLogout()">
+      <span class="drawer-link-left">${SVG.logout} Déconnexion</span>
+    </button>`;
+  box.innerHTML = html;
+}
+
+function switchWorkspace(mode) {
+  activeWorkspace = mode;
+  renderNavbar();
+  routeByRoleAndUrl();
+}
+
+// --- MOTEUR SONORE PRO (3 sonneries, compresseur audio, répétition) ---
+let lastLateSirenAt = 0;
+let wakeLock = null;
+
+async function ensureAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') await audioCtx.resume().catch(() => {});
+  updateAudioBanner();
+  return audioCtx.state === 'running';
+}
+
+function updateAudioBanner() {
+  const b = document.getElementById('audioUnlockBanner');
+  const btn = document.getElementById('admSoundBtn');
+  if (!b) return;
+  const audioOk = Boolean(audioCtx && audioCtx.state === 'running');
+  const notifGranted = ('Notification' in window) ? Notification.permission === 'granted' : true;
+  b.style.display = (audioOk && notifGranted) ? 'none' : 'flex';
+  if (btn) {
+    btn.textContent = audioOk ? 'Son actif (Tester)' : 'Activer le son';
+  }
+  updateBrowserNotifState();
+}
+
+function updateBrowserNotifState() {
+  const el = document.getElementById('admBrowserNotifState');
+  if (!el) return;
+  if (!('Notification' in window)) {
+    el.textContent = 'Notifications navigateur non supportées ici — utilisez ntfy.sh ci-dessous.';
+    return;
+  }
+  if (Notification.permission === 'granted') {
+    el.innerHTML = '<strong style="color:var(--brand-dark);">Notifications système activées</strong> — alertes automatiques sur chaque nouvelle commande.';
+  } else if (Notification.permission === 'denied') {
+    el.textContent = 'Notifications bloquées par le navigateur (autorisez-les dans les réglages du site).';
+  } else {
+    el.textContent = 'Notifications système non activées — cliquez sur « Activer notifs PC / Samsung ».';
+  }
+}
+
+async function requestAdminBrowserNotif(showFeedback = false) {
+  if (!('Notification' in window)) {
+    if (showFeedback) showToast('Utilisez ntfy.sh ci-dessous pour les notifications sur cet appareil.');
+    return false;
+  }
+  if (Notification.permission === 'granted') {
+    updateAudioBanner();
+    if (showFeedback) {
+      await sendBrowserNotification('Original’s — Notifications actives', 'Vous recevrez une alerte sur chaque nouvelle commande.');
+      showToast('Notifications système actives.');
+    }
+    return true;
+  }
+  try {
+    const perm = await Notification.requestPermission();
+    updateAudioBanner();
+    if (perm === 'granted') {
+      await sendBrowserNotification('Original’s — Notifications activées', 'Chaque nouvelle commande apparaîtra instantanément.');
+      if (showFeedback) showToast('Notifications système activées.');
+      return true;
+    } else if (showFeedback) {
+      showToast('Permission refusée dans le navigateur.');
+    }
+  } catch {}
+  return false;
+}
+
+async function sendBrowserNotification(title, body, tag = 'ws-order') {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const opts = {
+    body, icon: '/images/icon-192.png', badge: '/images/icon-192.png',
+    vibrate: [300, 100, 300, 100, 500], requireInteraction: true, renotify: true, tag, data: { url: '/' }
+  };
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && reg.showNotification) { await reg.showNotification(title, opts); return; }
+    }
+    const n = new Notification(title, opts);
+    n.onclick = () => { window.focus(); n.close(); };
+  } catch {}
+}
+
+async function enableAdminAlertsAndAudio(playTest = false) {
+  const ok = await ensureAudio();
+  if ('Notification' in window && Notification.permission === 'default') await requestAdminBrowserNotif(false);
+  if (ok && playTest) {
+    await playOrderRingtone();
+    showToast('Sonnerie cuisine et notifications activées.');
+  }
+  if ('wakeLock' in navigator && !wakeLock) {
+    navigator.wakeLock.request('screen').then(wl => { wakeLock = wl; }).catch(() => {});
+  }
+  updateAudioBanner();
+}
+
+['pointerdown', 'keydown'].forEach(ev => {
+  window.addEventListener(ev, () => {
+    if (!audioCtx || audioCtx.state !== 'running') ensureAudio();
+  }, { passive: true });
+});
+
+function createMasterBus(vol = 1.0) {
+  // Bus studio chaleureux avec léger filtre doux + écho acoustique subtil (zéro son robotique)
+  const master = audioCtx.createGain();
+  master.gain.value = Math.max(0.25, Math.min(1.0, Number(vol) || 1.0));
+
+  const limiter = audioCtx.createDynamicsCompressor();
+  limiter.threshold.value = -6;
+  limiter.knee.value = 16;
+  limiter.ratio.value = 4;
+  limiter.attack.value = 0.005;
+  limiter.release.value = 0.18;
+
+  const dry = audioCtx.createGain();
+  dry.gain.value = 0.92;
+
+  // Petit écho cristallin type tablette Uber Eats / iOS
+  const delay = audioCtx.createDelay(0.5);
+  delay.delayTime.value = 0.145;
+  const delayFilter = audioCtx.createBiquadFilter();
+  delayFilter.type = 'lowpass';
+  delayFilter.frequency.value = 2800;
+  const delayGain = audioCtx.createGain();
+  delayGain.gain.value = 0.24;
+  const feedback = audioCtx.createGain();
+  feedback.gain.value = 0.22;
+
+  const input = audioCtx.createGain();
+  input.connect(dry);
+  dry.connect(limiter);
+
+  input.connect(delay);
+  delay.connect(delayFilter);
+  delayFilter.connect(delayGain);
+  delayGain.connect(limiter);
+  delayFilter.connect(feedback);
+  feedback.connect(delay);
+
+  limiter.connect(master);
+  master.connect(audioCtx.destination);
+  return input;
+}
+
+// Synthèse acoustique marimba / cloche cristalline (attaque douce + harmoniques naturels)
+function playMarimbaNote(bus, freq, startTime, duration = 0.55, peak = 0.42) {
+  // Fondamentale ronde (sine)
+  const osc1 = audioCtx.createOscillator();
+  const g1 = audioCtx.createGain();
+  osc1.type = 'sine';
+  osc1.frequency.setValueAtTime(freq, startTime);
+  g1.gain.setValueAtTime(0.0001, startTime);
+  g1.gain.linearRampToValueAtTime(peak, startTime + 0.008);
+  g1.gain.exponentialRampToValueAtTime(peak * 0.45, startTime + duration * 0.32);
+  g1.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+  osc1.connect(g1); g1.connect(bus);
+  osc1.start(startTime); osc1.stop(startTime + duration + 0.04);
+
+  // 2e harmonique doux (chaleur cristalline)
+  const osc2 = audioCtx.createOscillator();
+  const g2 = audioCtx.createGain();
+  osc2.type = 'sine';
+  osc2.frequency.setValueAtTime(freq * 2, startTime);
+  g2.gain.setValueAtTime(0.0001, startTime);
+  g2.gain.linearRampToValueAtTime(peak * 0.22, startTime + 0.006);
+  g2.gain.exponentialRampToValueAtTime(0.0001, startTime + duration * 0.48);
+  osc2.connect(g2); g2.connect(bus);
+  osc2.start(startTime); osc2.stop(startTime + duration * 0.52);
+
+  // Petit "clic" boisé / tintement d'attaque très bref (comme un vrai vibraphone / tablette Uber Eats)
+  const osc3 = audioCtx.createOscillator();
+  const g3 = audioCtx.createGain();
+  osc3.type = 'sine';
+  osc3.frequency.setValueAtTime(freq * 3, startTime);
+  g3.gain.setValueAtTime(0.0001, startTime);
+  g3.gain.linearRampToValueAtTime(peak * 0.09, startTime + 0.004);
+  g3.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.075);
+  osc3.connect(g3); g3.connect(bus);
+  osc3.start(startTime); osc3.stop(startTime + 0.09);
+}
+
+async function playOrderRingtone(styleOverride = null, volOverride = null) {
+  if (!a11y.soundsEnabled && !hasAdminAccess(user)) return;
+  try {
+    const ok = await ensureAudio();
+    if (!ok) return;
+    const nCfg = adminStore?.notifications || {};
+    const style = styleOverride || nCfg.ringtone || 'uber_pro';
+    const volume = volOverride != null ? volOverride : (nCfg.soundVolume ?? 1.0);
+    const bus = createMasterBus(volume);
+    const now = audioCtx.currentTime + 0.02;
+
+    if (style === 'bell_service') {
+      // Cloche comptoir douce et cristalline (accord Mi majeur lumineux, 2 coups)
+      for (let hit = 0; hit < 2; hit++) {
+        const t = now + hit * 0.56;
+        playMarimbaNote(bus, 1046.50, t, 0.72, 0.44);       // C6
+        playMarimbaNote(bus, 1318.51, t + 0.01, 0.65, 0.24); // E6
+        playMarimbaNote(bus, 1567.98, t + 0.02, 0.55, 0.18); // G6
+      }
+    } else if (style === 'rush_alert') {
+      // Mélodie dynamique haute clarté (perce en cuisine tout en restant agréable)
+      const seq = [
+        { f: 659.25, t: 0.00, d: 0.34, p: 0.44 }, // E5
+        { f: 830.61, t: 0.11, d: 0.34, p: 0.46 }, // G#5
+        { f: 987.77, t: 0.22, d: 0.36, p: 0.48 }, // B5
+        { f: 1318.51, t: 0.34, d: 0.60, p: 0.52 } // E6
+      ];
+      for (let rep = 0; rep < 2; rep++) {
+        const base = now + rep * 0.72;
+        seq.forEach(n => playMarimbaNote(bus, n.f, base + n.t, n.d, n.p));
+      }
+    } else {
+      // 'uber_pro' : Mélodie agréable & emblématique style tablette Uber Eats (marimba/cloche douce et joyeuse)
+      // Phrase 1 : montée lumineuse C5 -> E5 -> G5 -> C6 + accord final doux
+      playMarimbaNote(bus, 523.25, now + 0.00, 0.42, 0.40);  // C5
+      playMarimbaNote(bus, 659.25, now + 0.115, 0.44, 0.42); // E5
+      playMarimbaNote(bus, 783.99, now + 0.23, 0.48, 0.45);  // G5
+      playMarimbaNote(bus, 1046.50, now + 0.36, 0.78, 0.50); // C6 (brillante)
+      playMarimbaNote(bus, 659.25, now + 0.36, 0.68, 0.18);  // Harmonie E5 douce
+
+      // Phrase 2 : réponse pétillante G5 -> C6 (très reconnaissable et jamais agressif)
+      playMarimbaNote(bus, 783.99, now + 0.84, 0.42, 0.40);  // G5
+      playMarimbaNote(bus, 1046.50, now + 0.97, 0.88, 0.52); // C6
+      playMarimbaNote(bus, 1318.51, now + 0.98, 0.75, 0.20); // Shimmer E6 doux
+    }
+    if (navigator.vibrate) navigator.vibrate([180, 80, 220]);
+  } catch {}
+}
+
+// Chime doux pour le côté Client / Livreur (messages & suivi)
+async function playChime() {
+  if (!a11y.soundsEnabled) return;
+  try {
+    const ok = await ensureAudio();
+    if (!ok) return;
+    const bus = createMasterBus(0.75);
+    const now = audioCtx.currentTime + 0.02;
+    playMarimbaNote(bus, 659.25, now, 0.40, 0.38);        // E5
+    playMarimbaNote(bus, 987.77, now + 0.12, 0.62, 0.44); // B5
+  } catch {}
+}
+
+function previewSelectedRingtone() {
+  const style = document.getElementById('asRingtone')?.value || 'uber_pro';
+  const vol = Number(document.getElementById('asVolume')?.value || 1);
+  playOrderRingtone(style, vol);
+}
+
+function triggerNewOrderAlert(order) {
+  unackedOrderIds.add(order.id);
+  const bar = document.getElementById('newOrderAlert');
+  const txt = document.getElementById('newOrderAlertText');
+  if (bar && txt) {
+    const count = unackedOrderIds.size;
+    txt.textContent = count > 1
+      ? `${count} nouvelles commandes en attente (dernière : ${order.orderNumber} — ${order.customerName}, ${euro(order.total)})`
+      : `Nouvelle commande ${order.orderNumber} — ${order.customerName} (${euro(order.total)})`;
+    bar.classList.add('show');
+  }
+  playOrderRingtone();
+
+  const itemsPreview = (order.items || []).map(i => `${i.qty}x ${i.name}`).join(', ');
+  sendBrowserNotification(
+    `Nouvelle commande ${order.orderNumber} (${euro(order.total)})`,
+    `${order.customerName} • ${itemsPreview}`,
+    `ws-order-${order.id}`
+  );
+
+  if (!titleFlashTimer) {
+    let flip = false;
+    titleFlashTimer = setInterval(() => {
+      flip = !flip;
+      document.title = flip ? `(${unackedOrderIds.size}) Nouvelle commande — Original’s` : DEFAULT_DOC_TITLE;
+    }, 1100);
+  }
+
+  const repeat = adminStore?.notifications?.repeatUntilAck !== false;
+  if (repeat && !continuousRingTimer) {
+    continuousRingTimer = setInterval(() => {
+      if (unackedOrderIds.size === 0) { stopContinuousRing(); return; }
+      playOrderRingtone();
+    }, 4500);
+  }
+}
+
+function stopContinuousRing() {
+  if (continuousRingTimer) { clearInterval(continuousRingTimer); continuousRingTimer = null; }
+  if (titleFlashTimer) { clearInterval(titleFlashTimer); titleFlashTimer = null; }
+  document.title = DEFAULT_DOC_TITLE;
+}
+
+function acknowledgeNewOrderAlarm() {
+  unackedOrderIds.clear();
+  stopContinuousRing();
+  document.getElementById('newOrderAlert')?.classList.remove('show');
+  markAllAdminNotifsRead();
+}
+
+async function playLateSiren() {
+  const now = Date.now();
+  if (now < lateMutedUntil || now - lastLateSirenAt < 14000) return;
+  lastLateSirenAt = now;
+  try {
+    const ok = await ensureAudio();
+    if (!ok) return;
+    const bus = createMasterBus(adminStore?.notifications?.soundVolume ?? 1.0);
+    const t0 = audioCtx.currentTime + 0.02;
+    // Double rappel clair mais propre (sans grésillement agressif)
+    playMarimbaNote(bus, 880, t0, 0.28, 0.48);
+    playMarimbaNote(bus, 698.46, t0 + 0.22, 0.32, 0.45);
+    playMarimbaNote(bus, 880, t0 + 0.52, 0.28, 0.48);
+    playMarimbaNote(bus, 698.46, t0 + 0.74, 0.36, 0.45);
+    if (navigator.vibrate) navigator.vibrate([300, 100, 300]);
+  } catch {}
+}
+
+function muteLateAlarm() { lateMutedUntil = Date.now() + 120000; document.getElementById('lateAlert').classList.remove('show'); }
+
+// --- PWA INSTALL ---
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  if (!safeStorage.get('ws_pwa_dismissed')) {
+    document.getElementById('pwaBar').classList.add('show');
+    document.getElementById('pwaInstallBtn').style.display = 'inline-flex';
+  }
+});
+(function checkMobileBrowserHints() {
+  const ua = navigator.userAgent || '';
+  const isInApp = /Snapchat|Instagram|FBAN|FBAV|TikTok/i.test(ua);
+  const isIos = /iphone|ipad|ipod/i.test(ua);
+  const standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone;
+  if (isInApp) {
+    document.getElementById('pwaText').innerHTML = 'Pour le GPS et l’installation sur l’écran d’accueil, ouvrez ce lien dans <strong>Safari ou Chrome</strong>.';
+    document.getElementById('pwaBar').classList.add('show');
+  } else if (isIos && !standalone && !safeStorage.get('ws_pwa_dismissed')) {
+    document.getElementById('pwaText').innerHTML = 'Sur iPhone : touchez <strong>Partager</strong> puis <strong>Sur l’écran d’accueil</strong> pour installer Original’s.';
+    document.getElementById('pwaBar').classList.add('show');
+  }
+})();
+async function installPWA() {
+  if (!deferredInstallPrompt) return;
+  deferredInstallPrompt.prompt();
+  await deferredInstallPrompt.userChoice;
+  deferredInstallPrompt = null;
+  document.getElementById('pwaBar').classList.remove('show');
+  closeModal('installAppModal');
+}
+function dismissPWA() {
+  safeStorage.set('ws_pwa_dismissed', '1');
+  document.getElementById('pwaBar').classList.remove('show');
+}
+function openInstallModal() {
+  if (deferredInstallPrompt) { installPWA(); return; }
+  const btn = document.getElementById('modalNativeInstallBtn');
+  if (btn) btn.style.display = deferredInstallPrompt ? 'inline-flex' : 'none';
+  document.getElementById('installAppModal').classList.add('open');
+}
+
+// --- BOOTSTRAP & ROUTAGE ---
+async function bootstrap() {
+  applyA11y();
+  const data = await api('/api/bootstrap');
+  store = data.store;
+  menu = data.menu;
+  polls = data.polls;
+  reviews = data.reviews || [];
+  user = data.user;
+  myOrders = data.myOrders || [];
+  renderNavbar();
+  connectPublicSSE();
+  await routeByRoleAndUrl();
+}
+
+function getEffectiveWorkspace() {
+  if (activeWorkspace !== 'auto') {
+    if (activeWorkspace === 'admin' && hasAdminAccess(user)) return 'admin';
+    if (activeWorkspace === 'driver' && hasDriverAccess(user)) return 'driver';
+    if (activeWorkspace === 'client') return 'client';
+  }
+  if (hasAdminAccess(user)) return 'admin';
+  if (hasDriverAccess(user)) return 'driver';
+  return 'client';
+}
+
+function renderNavbar() {
+  document.getElementById('navStoreName').textContent = store?.restaurantName || 'Original’s';
+  const sub = document.getElementById('navSubtitle');
+  const nav = document.getElementById('navActions');
+  const standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone;
+  const ws = getEffectiveWorkspace();
+
+  if (hasAdminAccess(user)) {
+    sub.textContent = ws === 'client' ? 'Aperçu boutique client' : 'Gestion • ADMINSHOP';
+    nav.innerHTML = `
+      <button class="btn btn-soft btn-sm" onclick="switchWorkspace('${ws === 'client' ? 'admin' : 'client'}')">${ws === 'client' ? 'Retour Gestion' : 'Boutique client'}</button>
+      <button class="btn btn-danger-soft btn-sm" onclick="doLogout()">${SVG.logout} Déconnexion</button>
+    `;
+  } else if (hasDriverAccess(user)) {
+    sub.textContent = ws === 'client' ? 'Boutique client' : 'Espace Livreur • Waze & GPS';
+    nav.innerHTML = `
+      <button class="btn btn-soft btn-sm" onclick="switchWorkspace('${ws === 'client' ? 'driver' : 'client'}')">${ws === 'client' ? 'Mes courses' : 'Boutique'}</button>
+      <button class="btn btn-danger-soft btn-sm" onclick="doLogout()">${SVG.logout} Déconnexion</button>
+    `;
+  } else {
+    sub.textContent = `Livraison ${euro(store?.deliveryFee ?? 5)} • Aucun minimum`;
+    nav.innerHTML = `
+      ${!standalone ? `<button class="btn btn-soft btn-sm" onclick="openInstallModal()">${SVG.download} App</button>` : ''}
+      ${user ? `<button class="btn btn-soft btn-sm" onclick="openMyOrders()">${SVG.bag} Commandes (${myOrders.length})</button>` : ''}
+      <button class="btn btn-ink btn-sm" onclick="openAuthModal()">${SVG.user} ${user ? esc(user.fullName) : 'Connexion'}</button>
+    `;
+  }
+}
+
+function hideAllViews() {
+  ['viewClient', 'viewOrderTrack', 'viewAdmin', 'viewDriver'].forEach(id => {
+    document.getElementById(id).style.display = 'none';
+  });
+  document.getElementById('cartFloat').classList.remove('show');
+}
+
+async function routeByRoleAndUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const qOrder = params.get('order');
+  const qTicket = params.get('ticket');
+  const qComplete = params.get('complete');
+  const ws = getEffectiveWorkspace();
+
+  if ((qTicket || qComplete) && !user) {
+    showClientStorefront();
+    openAuthModal('login');
+    showToast('Connectez-vous avec votre compte Livreur pour ouvrir cette course.');
+    return;
+  }
+
+  if (qTicket && hasDriverAccess(user)) {
+    hideAllViews();
+    document.getElementById('viewDriver').style.display = 'block';
+    connectRoleSSE('driver');
+    await loadDriverOrderByTicket(qTicket);
+    return;
+  }
+
+  if (qComplete && hasDriverAccess(user)) {
+    hideAllViews();
+    document.getElementById('viewDriver').style.display = 'block';
+    await completeOrderByClientToken(qComplete);
+    history.replaceState({}, '', '/');
+    return;
+  }
+
+  if (qOrder && user) {
+    if (params.get('paid') === '1') { cart = []; saveCart(); }
+    await openOrderTracking(qOrder);
+    return;
+  }
+
+  if (ws === 'admin') {
+    hideAllViews();
+    document.getElementById('viewAdmin').style.display = 'block';
+    await loadAdminState();
+    connectRoleSSE('admin');
+    return;
+  }
+
+  if (ws === 'driver') {
+    hideAllViews();
+    document.getElementById('viewDriver').style.display = 'block';
+    connectRoleSSE('driver');
+    await loadDriverOrders();
+    return;
+  }
+
+  showClientStorefront();
+}
+
+function goHome() {
+  history.replaceState({}, '', '/');
+  if (orderSSE) { orderSSE.close(); orderSSE = null; }
+  const ws = getEffectiveWorkspace();
+  if (ws === 'admin') { renderNavbar(); routeByRoleAndUrl(); return; }
+  if (ws === 'driver') { driverBackToList(); return; }
+  showClientStorefront();
+}
+
+// ==================== ESPACE CLIENT ====================
+function showClientStorefront() {
+  hideAllViews();
+  document.getElementById('viewClient').style.display = 'block';
+  renderStoreHero();
+  renderCats();
+  renderMenu();
+  renderPolls();
+  renderCommunityReviews();
+  renderCartFloat();
+}
+
+function renderStoreHero() {
+  if (!store) return;
+  document.getElementById('heroTitle').textContent = store.restaurantName;
+  document.getElementById('heroMeta').textContent =
+    `${store.address} • ${store.hoursText} • Livraison ${euro(store.deliveryFee)} • Aucun minimum`;
+  document.getElementById('heroCallResto').href = 'tel:' + String(store.phone || '').replace(/\s+/g, '');
+
+  const pill = document.getElementById('heroStatusPill');
+  const notice = document.getElementById('closedNotice');
+  if (store.isOpen) {
+    pill.className = 'pill pill-open';
+    pill.innerHTML = '<span class="status-dot" style="background:#16a34a;"></span> Ouvert aux commandes';
+    notice.classList.remove('show');
+  } else {
+    pill.className = 'pill pill-closed';
+    pill.innerHTML = '<span class="status-dot" style="background:#dc2626;"></span> Boutique fermée';
+    notice.classList.add('show');
+    document.getElementById('closedNoticeText').innerHTML =
+      `Boutique fermée pour les commandes immédiates.${store.scheduledOpenAt ? ` Réouverture prévue le <strong>${new Date(store.scheduledOpenAt).toLocaleString('fr-FR')}</strong>.` : ''} Vous pouvez préparer votre panier et planifier votre commande en avance.`;
+  }
+}
+
+function renderCats() {
+  const cats = ['Tout', ...new Set(menu.map(m => m.category))];
+  document.getElementById('catsBar').innerHTML = cats.map(c =>
+    `<button class="cat-pill ${activeCat === c ? 'active' : ''}" onclick="setCat('${c.replace(/'/g, "\\'")}')">${esc(c)}</button>`
+  ).join('');
+}
+function setCat(c) { activeCat = c; renderCats(); renderMenu(); }
+
+function renderMenu() {
+  const q = (document.getElementById('searchInput').value || '').toLowerCase().trim();
+  const cats = activeCat === 'Tout' ? [...new Set(menu.map(m => m.category))] : [activeCat];
+  const html = cats.map(c => {
+    const items = menu.filter(m => m.category === c && (!q || m.name.toLowerCase().includes(q) || m.desc.toLowerCase().includes(q)));
+    if (!items.length) return '';
+    return `<div class="section-head"><h2>${esc(c)}</h2><span style="font-size:12px;color:var(--muted);">${items.length} produit(s)</span></div>
+      <div class="menu-grid">` + items.map(m => `
+        <div class="food-card ${m.available ? '' : 'out'}" onclick="${m.available ? `openProductModal('${m.id}')` : ''}">
+          <div class="food-body">
+            <div class="food-title">${esc(m.name)}</div>
+            <div class="food-badges">
+              ${m.popular && m.available ? '<span class="badge-pop">Populaire</span>' : ''}
+              ${!m.available ? '<span class="badge-out">Indisponible</span>' : ''}
+            </div>
+            <div class="food-price">${euro(m.price)}</div>
+            <div class="food-desc">${esc(m.desc)}</div>
+          </div>
+          <div class="food-media">
+            <img src="${m.img}" alt="${esc(m.name)}" loading="lazy" />
+            ${m.available ? '<div class="fab-add">+</div>' : ''}
+          </div>
+        </div>
+      `).join('') + `</div>`;
+  }).join('');
+  document.getElementById('menuContainer').innerHTML = html || '<p style="text-align:center;color:var(--muted);padding:40px;">Aucun article trouvé.</p>';
+}
+
+// --- SONDAGES & AVIS PRIVÉS ---
+function renderPolls() {
+  const box = document.getElementById('pollsContainer');
+  if (!polls.length) { box.innerHTML = '<p style="color:var(--muted);font-size:13px;">Aucun sondage en cours.</p>'; return; }
+  box.innerHTML = polls.map(p => `
+    <div style="margin-bottom:16px;">
+      <div style="font-weight:700;font-size:14px;margin-bottom:8px;">${esc(p.question)}</div>
+      ${p.options.map(opt => `
+        <div class="poll-opt ${p.userVote === opt.index ? 'voted' : ''}" onclick="votePoll('${p.id}', ${opt.index})">
+          <div class="poll-fill" style="width:${opt.percent}%"></div>
+          <div class="poll-text">
+            <span>${p.userVote === opt.index ? '✓ ' : ''}${esc(opt.label)}</span>
+            <span>${opt.percent}% (${opt.votes})</span>
+          </div>
+        </div>
+      `).join('')}
+      <div style="font-size:11px;color:var(--muted);text-align:right;">${p.totalVotes} vote(s)</div>
+    </div>
+  `).join('');
+}
+
+async function votePoll(pollId, optionIndex) {
+  if (!user) { openAuthModal('register'); showToast('Connectez-vous pour voter au sondage.'); return; }
+  try {
+    const res = await api(`/api/polls/${pollId}/vote`, { method: 'POST', body: JSON.stringify({ optionIndex }) });
+    polls = polls.map(p => p.id === pollId ? res.poll : p);
+    renderPolls();
+    showToast('Vote enregistré.');
+  } catch (err) { showToast(err.message); }
+}
+
+function renderCommunityReviews() {
+  const box = document.getElementById('reviewsContainer');
+  if (!box) return;
+  box.innerHTML = `
+    <p style="font-size:13px;color:var(--muted);line-height:1.55;margin-bottom:14px;">
+      Partagez votre retour sur nos burgers, nos sauces ou la livraison. Votre message est transmis <strong>en privé</strong> au gérant d’Original’s uniquement.
+    </p>
+    <button class="btn btn-brand" style="width:100%;padding:11px;" onclick="openStoreReviewModal()">Envoyer un avis privé</button>
+  `;
+}
+
+function openStoreReviewModal() {
+  if (!user) { openAuthModal('register'); showToast('Connectez-vous pour envoyer un avis.'); return; }
+  storeRatingVal = 5;
+  document.getElementById('storeRevText').value = '';
+  renderStoreStars(5);
+  document.getElementById('storeRevModal').classList.add('open');
+}
+function renderStoreStars(n) {
+  storeRatingVal = n;
+  document.getElementById('storeStarPicker').innerHTML = [1, 2, 3, 4, 5].map(i =>
+    `<span class="${i <= n ? 'lit' : ''}" onclick="renderStoreStars(${i})">★</span>`
+  ).join('');
+}
+async function submitStoreReview() {
+  try {
+    await api('/api/reviews', { method: 'POST', body: JSON.stringify({ rating: storeRatingVal, comment: document.getElementById('storeRevText').value }) });
+    closeModal('storeRevModal');
+    showToast('Merci, votre avis a été transmis en privé à la direction.');
+  } catch (err) { showToast(err.message); }
+}
+
+// --- MODAL PRODUIT ---
+function openProductModal(id) {
+  pmItem = menu.find(m => m.id === id);
+  if (!pmItem || !pmItem.available) return;
+  pmQty = 1; pmIngs = new Set(); pmSauces = new Set();
+  document.getElementById('pmTitle').textContent = pmItem.name;
+  document.getElementById('pmImg').src = pmItem.img;
+  document.getElementById('pmDesc').textContent = pmItem.desc;
+  document.getElementById('pmPrice').textContent = euro(pmItem.price);
+  document.getElementById('pmFreeNote').value = '';
+  document.getElementById('pmCustomWrap').style.display = pmItem.customizable ? 'block' : 'none';
+  document.getElementById('pmIngChips').innerHTML = QUICK_ING.map(t => `<span class="chip" onclick="togglePmChip(this,'ing','${t}')">${t}</span>`).join('');
+  document.getElementById('pmSauceChips').innerHTML = QUICK_SAUCES.map(t => `<span class="chip" onclick="togglePmChip(this,'sauce','${t}')">Sauce ${t}</span>`).join('');
+  updatePmTotal();
+  switchProductTab('order');
+  renderItemStars(5);
+  document.getElementById('itemRevComment').value = '';
+  document.getElementById('itemModal').classList.add('open');
+}
+
+function switchProductTab(tab) {
+  document.getElementById('pmTabOrder').classList.toggle('active', tab === 'order');
+  document.getElementById('pmTabReviews').classList.toggle('active', tab === 'reviews');
+  document.getElementById('pmPaneOrder').style.display = tab === 'order' ? 'block' : 'none';
+  document.getElementById('pmPaneReviews').style.display = tab === 'reviews' ? 'block' : 'none';
+}
+
+function togglePmChip(el, kind, val) {
+  const s = kind === 'ing' ? pmIngs : pmSauces;
+  if (s.has(val)) { s.delete(val); el.classList.remove('selected'); }
+  else { s.add(val); el.classList.add('selected'); }
+}
+function changePmQty(d) { pmQty = Math.max(1, pmQty + d); updatePmTotal(); }
+function updatePmTotal() {
+  document.getElementById('pmQty').textContent = pmQty;
+  document.getElementById('pmBtnTotal').textContent = euro((pmItem?.price || 0) * pmQty);
+}
+
+function addCurrentItemToCart() {
+  const parts = [];
+  if (pmIngs.size) parts.push([...pmIngs].join(', '));
+  if (pmSauces.size) parts.push('Sauce : ' + [...pmSauces].join(', '));
+  const free = document.getElementById('pmFreeNote').value.trim();
+  if (free) parts.push(free);
+  const instructions = parts.join(' • ');
+  const ex = cart.find(c => c.id === pmItem.id && c.instructions === instructions);
+  if (ex) ex.qty += pmQty;
+  else cart.push({ id: pmItem.id, name: pmItem.name, price: pmItem.price, qty: pmQty, instructions });
+  saveCart();
+  closeModal('itemModal');
+  showToast(`${pmItem.name} ajouté au panier.`);
+}
+
+function renderItemStars(n) {
+  itemRatingVal = n;
+  document.getElementById('itemStarPicker').innerHTML = [1, 2, 3, 4, 5].map(i =>
+    `<span class="${i <= n ? 'lit' : ''}" onclick="renderItemStars(${i})">★</span>`
+  ).join('');
+}
+
+async function submitItemReview() {
+  if (!user) { closeModal('itemModal'); openAuthModal('register'); showToast('Connectez-vous pour envoyer un avis.'); return; }
+  try {
+    await api('/api/reviews', {
+      method: 'POST',
+      body: JSON.stringify({ menuItemId: pmItem.id, rating: itemRatingVal, comment: document.getElementById('itemRevComment').value })
+    });
+    document.getElementById('itemRevComment').value = '';
+    closeModal('itemModal');
+    showToast('Merci, votre avis a été envoyé en privé.');
+  } catch (err) { showToast(err.message); }
+}
+
+// --- PANIER & CHECKOUT ---
+function saveCart() { safeStorage.set('ws_cart_v2', JSON.stringify(cart)); renderCartFloat(); }
+function renderCartFloat() {
+  const bar = document.getElementById('cartFloat');
+  const count = cart.reduce((s, i) => s + i.qty, 0);
+  if (count > 0 && document.getElementById('viewClient').style.display !== 'none') {
+    const sub = cart.reduce((s, i) => s + i.price * i.qty, 0);
+    const fee = store ? Number(store.deliveryFee) : 5;
+    document.getElementById('cfCount').textContent = count;
+    document.getElementById('cfFee').textContent = euro(fee);
+    document.getElementById('cfTotal').textContent = euro(sub + fee);
+    bar.classList.add('show');
+  } else bar.classList.remove('show');
+}
+
+function openCheckoutModal() {
+  if (!user) { pendingAfterAuth = 'checkout'; openAuthModal('register'); return; }
+  document.getElementById('coErr').textContent = '';
+  document.getElementById('coUserBox').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <div><strong>${esc(user.fullName)}</strong> (${esc(user.phone)})<br/>${esc(user.address)} ${user.addressDetails ? '• ' + esc(user.addressDetails) : ''}</div>
+      <button class="btn btn-soft btn-sm" onclick="closeModal('checkoutModal');openAuthModal();">Modifier</button>
+    </div>`;
+  setSchedMode(store && !store.isOpen ? 'later' : 'now');
+  const prov = store?.paymentProvider || 'test';
+  document.getElementById('coPayHint').textContent =
+    prov === 'revolut_merchant' ? 'Paiement sécurisé Revolut Business (Apple Pay, Visa, Revolut Pay)'
+    : prov === 'revolut_me' ? (store.revolutMeTag ? `Paiement vers le compte Revolut @${store.revolutMeTag}` : 'Paiement par virement vers le compte Revolut du restaurant')
+    : prov === 'stripe' ? 'Paiement sécurisé Stripe (Apple Pay, Visa, Mastercard)'
+    : 'Mode Test actif (0 € débité) — configurez Revolut ou Stripe dans les réglages pour encaisser.';
+  renderCheckoutList();
+  document.getElementById('checkoutModal').classList.add('open');
+}
+
+function renderCheckoutList() {
+  if (!cart.length) { closeModal('checkoutModal'); return; }
+  document.getElementById('coItemsList').innerHTML = cart.map((c, idx) => `
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--border);gap:8px;">
+      <div>
+        <strong>${esc(c.name)}</strong>
+        ${c.instructions ? `<div style="font-size:11.5px;color:var(--amber);font-weight:600;">${esc(c.instructions)}</div>` : ''}
+        <div style="font-size:12px;color:var(--muted);">${euro(c.price * c.qty)}</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button class="btn btn-soft btn-sm" onclick="updCart(${idx},-1)">−</button>
+        <strong>${c.qty}</strong>
+        <button class="btn btn-soft btn-sm" onclick="updCart(${idx},1)">+</button>
+      </div>
+    </div>`).join('');
+  const sub = cart.reduce((s, i) => s + i.price * i.qty, 0);
+  const fee = store ? Number(store.deliveryFee) : 5;
+  document.getElementById('coSub').textContent = euro(sub);
+  document.getElementById('coFee').textContent = euro(fee);
+  document.getElementById('coTotal').textContent = euro(sub + fee);
+}
+
+function updCart(idx, d) { cart[idx].qty += d; if (cart[idx].qty <= 0) cart.splice(idx, 1); saveCart(); renderCheckoutList(); }
+function setSchedMode(m) {
+  schedMode = m;
+  document.getElementById('coNowBtn').classList.toggle('active', m === 'now');
+  document.getElementById('coLaterBtn').classList.toggle('active', m === 'later');
+  document.getElementById('coSchedWrap').style.display = m === 'later' ? 'block' : 'none';
+  if (m === 'later' && !document.getElementById('coSchedInput').value) {
+    const d = new Date(Date.now() + 60 * 60000);
+    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+    document.getElementById('coSchedInput').value = d.toISOString().slice(0, 16);
+  }
+}
+function pickPay(el) {
+  document.querySelectorAll('.pay-opt').forEach(e => e.classList.remove('active'));
+  el.classList.add('active');
+  payMethod = el.dataset.pm;
+}
+
+async function submitCheckout() {
+  const btn = document.getElementById('coPayBtn');
+  document.getElementById('coErr').textContent = '';
+  btn.disabled = true; btn.textContent = 'Validation en cours...';
+  try {
+    const scheduledFor = schedMode === 'later' ? new Date(document.getElementById('coSchedInput').value).toISOString() : null;
+    const res = await api('/api/orders/checkout', {
+      method: 'POST',
+      body: JSON.stringify({
+        items: cart,
+        generalNotes: document.getElementById('coNotes').value.trim(),
+        scheduledFor,
+        paymentMethod: payMethod
+      })
+    });
+    if (res.checkoutUrl) {
+      window.location.href = res.checkoutUrl;
+    } else if (res.revolutPayUrl && res.order) {
+      cart = []; saveCart();
+      closeModal('checkoutModal');
+      myOrders.unshift(res.order);
+      renderNavbar();
+      window.open(res.revolutPayUrl, '_blank');
+      showToast('Lien Revolut ouvert — finalisez le règlement pour lancer la préparation.');
+      await openOrderTracking(res.order.id);
+    } else if (res.revolutIban && res.order) {
+      cart = []; saveCart();
+      closeModal('checkoutModal');
+      myOrders.unshift(res.order);
+      renderNavbar();
+      showToast(`Virement Revolut (${res.revolutIban}) — référence ${res.order.orderNumber}`);
+      await openOrderTracking(res.order.id);
+    } else if (res.order) {
+      cart = []; saveCart();
+      closeModal('checkoutModal');
+      myOrders.unshift(res.order);
+      renderNavbar();
+      await openOrderTracking(res.order.id);
+    }
+  } catch (err) {
+    document.getElementById('coErr').textContent = err.message;
+  } finally {
+    btn.disabled = false; btn.textContent = 'Payer et commander';
+  }
+}
+
+// --- AUTHENTIFICATION & PROFIL ---
+function openAuthModal(defaultPane = 'login') {
+  document.getElementById('lErr').textContent = '';
+  document.getElementById('rErr').textContent = '';
+  geoCoords = { lat: null, lng: null };
+  if (user) {
+    document.getElementById('authModalTitle').textContent = 'Mon compte';
+    document.getElementById('authGuestPane').style.display = 'none';
+    document.getElementById('authUserPane').style.display = 'block';
+    document.getElementById('upRoleLabel').textContent = user.role === 'admin' ? 'Administrateur' : (user.role === 'driver' ? 'Livreur' : 'Client');
+    document.getElementById('upPhone').textContent = user.phone || user.username;
+    document.getElementById('upName').value = user.fullName || '';
+    document.getElementById('upPhoneInput').value = user.phone || '';
+    document.getElementById('upAddr').value = user.address || '';
+    document.getElementById('upDetails').value = user.addressDetails || '';
+  } else {
+    document.getElementById('authModalTitle').textContent = 'Connexion';
+    document.getElementById('authGuestPane').style.display = 'block';
+    document.getElementById('authUserPane').style.display = 'none';
+    switchAuthPane(defaultPane);
+  }
+  document.getElementById('authModal').classList.add('open');
+}
+
+function switchAuthPane(p) {
+  document.getElementById('atLogin').classList.toggle('active', p === 'login');
+  document.getElementById('atReg').classList.toggle('active', p === 'register');
+  document.getElementById('loginBox').style.display = p === 'login' ? 'block' : 'none';
+  document.getElementById('regBox').style.display = p === 'register' ? 'block' : 'none';
+}
+
+function geolocateAddress(inputId, statusId) {
+  const st = document.getElementById(statusId);
+  if (!navigator.geolocation) { st.textContent = 'GPS non supporté sur cet appareil.'; return; }
+  st.textContent = 'Localisation en cours...';
+  navigator.geolocation.getCurrentPosition(
+    async pos => {
+      geoCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      try {
+        const res = await api(`/api/geo/reverse?lat=${geoCoords.lat}&lng=${geoCoords.lng}`);
+        document.getElementById(inputId).value = res.address;
+        st.textContent = 'Adresse détectée par GPS.';
+      } catch {
+        st.textContent = 'Position GPS enregistrée.';
+      }
+    },
+    () => { st.textContent = 'Autorisez la localisation dans votre navigateur.'; },
+    { enableHighAccuracy: true }
+  );
+}
+
+async function doLogin() {
+  document.getElementById('lErr').textContent = '';
+  try {
+    const res = await api('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier: document.getElementById('lIdent').value, password: document.getElementById('lPass').value })
+    });
+    token = res.token;
+    safeStorage.set('ws_auth_token', token);
+    user = res.user;
+    activeWorkspace = 'auto';
+    closeModal('authModal');
+    await bootstrap();
+    if (pendingAfterAuth === 'checkout' && user.role === 'client') {
+      pendingAfterAuth = null;
+      openCheckoutModal();
+    }
+  } catch (err) { document.getElementById('lErr').textContent = err.message; }
+}
+
+async function doRegister() {
+  document.getElementById('rErr').textContent = '';
+  try {
+    const res = await api('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        fullName: document.getElementById('rName').value,
+        phone: document.getElementById('rPhone').value,
+        address: document.getElementById('rAddr').value,
+        addressDetails: document.getElementById('rDetails').value,
+        lat: geoCoords.lat, lng: geoCoords.lng,
+        password: document.getElementById('rPass').value
+      })
+    });
+    token = res.token;
+    safeStorage.set('ws_auth_token', token);
+    user = res.user;
+    activeWorkspace = 'auto';
+    closeModal('authModal');
+    await bootstrap();
+    if (pendingAfterAuth === 'checkout') { pendingAfterAuth = null; openCheckoutModal(); }
+  } catch (err) { document.getElementById('rErr').textContent = err.message; }
+}
+
+async function saveUserProfile() {
+  try {
+    const res = await api('/api/auth/me', {
+      method: 'PUT',
+      body: JSON.stringify({
+        fullName: document.getElementById('upName').value,
+        phone: document.getElementById('upPhoneInput').value,
+        address: document.getElementById('upAddr').value,
+        addressDetails: document.getElementById('upDetails').value,
+        lat: geoCoords.lat ?? user.lat, lng: geoCoords.lng ?? user.lng
+      })
+    });
+    user = res.user;
+    renderNavbar();
+    closeModal('authModal');
+    showToast('Profil mis à jour.');
+  } catch (err) { showToast(err.message); }
+}
+
+async function doLogout() {
+  if (simGpsTimer) { clearInterval(simGpsTimer); simGpsTimer = null; }
+  if (gpsWatchId !== null) { navigator.geolocation.clearWatch(gpsWatchId); gpsWatchId = null; }
+  if (html5Qr) { await html5Qr.stop().catch(() => {}); html5Qr = null; }
+  stopContinuousRing();
+  unackedOrderIds.clear();
+  document.getElementById('newOrderAlert')?.classList.remove('show');
+  document.getElementById('lateAlert')?.classList.remove('show');
+  await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+  token = ''; safeStorage.remove('ws_auth_token');
+  user = null; activeWorkspace = 'auto';
+  if (roleSSE) { roleSSE.close(); roleSSE = null; }
+  if (orderSSE) { orderSSE.close(); orderSSE = null; }
+  closeModal('authModal');
+  history.replaceState({}, '', '/');
+  await bootstrap();
+}
+
+function openMyOrders() {
+  const labels = {
+    SCHEDULED: 'Planifiée', PREPARING: 'En préparation', READY_FOR_PICKUP: 'Prête au comptoir',
+    OUT_FOR_DELIVERY: 'En livraison', DELIVERED: 'Livrée', CANCELLED: 'Annulée'
+  };
+  document.getElementById('myOrdersList').innerHTML = myOrders.length
+    ? myOrders.map(o => `
+        <div style="border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <div>
+            <strong>${o.orderNumber}</strong> • ${euro(o.total)}<br/>
+            <span style="font-size:12px;color:var(--muted);">${new Date(o.createdAt).toLocaleString('fr-FR')} • ${labels[o.status] || o.status}</span>
+          </div>
+          <button class="btn btn-ink btn-sm" onclick="closeModal('myOrdersModal');openOrderTracking('${o.id}')">Suivre →</button>
+        </div>`).join('')
+    : '<p style="text-align:center;color:var(--muted);padding:24px;">Aucune commande pour le moment.</p>';
+  document.getElementById('myOrdersModal').classList.add('open');
+}
+
+// ==================== SUIVI COMMANDE CLIENT (WAZE METZ + OSM GPS + TICKET QR INTÉGRÉ) ====================
+async function openOrderTracking(orderId) {
+  hideAllViews();
+  document.getElementById('viewOrderTrack').style.display = 'block';
+  history.replaceState({}, '', `/?order=${orderId}`);
+  const res = await api(`/api/orders/${orderId}`);
+  trackedOrder = res.order;
+  clientMapMode = 'waze';
+  switchClientMapMode('waze');
+  renderTrackedOrder();
+  connectOrderSSE(orderId);
+}
+
+function buildWazeEmbedUrl(lat, lng, zoom = 15) {
+  const safeLat = Number(lat) || 49.1315;
+  const safeLng = Number(lng) || 6.1710;
+  return `https://embed.waze.com/iframe?zoom=${zoom}&lat=${safeLat}&lon=${safeLng}&pin=1&desc=1`;
+}
+
+function switchClientMapMode(mode) {
+  clientMapMode = mode;
+  document.getElementById('cMapTabWaze').classList.toggle('active', mode === 'waze');
+  document.getElementById('cMapTabLive').classList.toggle('active', mode === 'osm');
+  document.getElementById('clientWazeWrap').style.display = mode === 'waze' ? 'block' : 'none';
+  document.getElementById('clientMap').style.display = mode === 'osm' ? 'block' : 'none';
+  if (mode === 'waze') {
+    updateClientWazeMap();
+  } else {
+    initClientMap();
+    if (trackedOrder?.driver?.location) updateClientMapDriver(trackedOrder.driver.location);
+  }
+}
+
+function updateClientWazeMap() {
+  const frame = document.getElementById('clientWazeFrame');
+  if (!frame || !trackedOrder) return;
+  const loc = trackedOrder.driver?.location;
+  const lat = loc?.lat || trackedOrder.clientLat || store?.lat || 49.1315;
+  const lng = loc?.lng || trackedOrder.clientLng || store?.lng || 6.1710;
+  const nextSrc = buildWazeEmbedUrl(lat, lng, loc ? 16 : 15);
+  if (frame.dataset.lastSrc !== nextSrc) {
+    frame.src = nextSrc;
+    frame.dataset.lastSrc = nextSrc;
+  }
+}
+
+function initClientMap() {
+  if (clientMap) { clientMap.remove(); clientMap = null; }
+  const rLat = store?.lat || 49.1315, rLng = store?.lng || 6.1710;
+  clientMap = L.map('clientMap').setView([rLat, rLng], 14);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '© OpenStreetMap'
+  }).addTo(clientMap);
+
+  cRestoMarker = L.marker([rLat, rLng], { icon: makePinIcon('Resto', '#141517') }).addTo(clientMap).bindPopup('<b>Original’s Metz</b>');
+  cHomeMarker = null; cDriverMarker = null; cRouteLine = null;
+  if (trackedOrder?.clientLat && trackedOrder?.clientLng) {
+    cHomeMarker = L.marker([trackedOrder.clientLat, trackedOrder.clientLng], { icon: makePinIcon('Vous', '#1d4ed8') })
+      .addTo(clientMap).bindPopup(`<b>Votre adresse</b><br/>${esc(trackedOrder.address)}`);
+    clientMap.fitBounds([[rLat, rLng], [trackedOrder.clientLat, trackedOrder.clientLng]], { padding: [45, 45] });
+  }
+  setTimeout(() => clientMap && clientMap.invalidateSize(), 120);
+}
+
+function updateClientMapDriver(loc) {
+  if (!loc) return;
+  if (trackedOrder?.clientLat && trackedOrder?.clientLng) {
+    const dist = haversineKm(loc.lat, loc.lng, trackedOrder.clientLat, trackedOrder.clientLng);
+    const etaMin = Math.max(1, Math.round((dist / 25) * 60));
+    document.getElementById('trEtaText').textContent = `À ${dist.toFixed(1)} km • Arrivée estimée ~${etaMin} min (${new Date(loc.updatedAt).toLocaleTimeString('fr-FR')})`;
+  } else {
+    document.getElementById('trEtaText').textContent = `Position GPS mise à jour à ${new Date(loc.updatedAt).toLocaleTimeString('fr-FR')}`;
+  }
+
+  if (clientMapMode === 'waze') {
+    updateClientWazeMap();
+    return;
+  }
+  if (!clientMap) return;
+  const ll = [loc.lat, loc.lng];
+  if (!cDriverMarker) cDriverMarker = L.marker(ll, { icon: makePinIcon('Livreur', '#15803d') }).addTo(clientMap).bindPopup('<b>Votre livreur</b>').openPopup();
+  else cDriverMarker.setLatLng(ll);
+  if (trackedOrder?.clientLat && trackedOrder?.clientLng) {
+    const dest = [trackedOrder.clientLat, trackedOrder.clientLng];
+    if (cRouteLine) cRouteLine.setLatLngs([ll, dest]);
+    else cRouteLine = L.polyline([ll, dest], { color: '#15803d', weight: 4, dashArray: '8,8' }).addTo(clientMap);
+    clientMap.fitBounds([ll, dest], { padding: [50, 50] });
+  } else {
+    clientMap.panTo(ll);
+  }
+}
+
+function renderTrackedOrder() {
+  const o = trackedOrder;
+  if (!o) return;
+  document.getElementById('trOrderNum').textContent = `Commande ${o.orderNumber}`;
+  document.getElementById('trTicketStore').textContent = o.restaurantName || 'Original’s';
+  document.getElementById('trInvoiceBtn').href = `/invoice/${o.id}?token=${encodeURIComponent(token)}`;
+  document.getElementById('trCallRestoBtn').href = 'tel:' + String(o.restaurantPhone || store?.phone || '').replace(/\s+/g, '');
+  document.getElementById('trClientQr').src = o.clientQrDataUrl;
+
+  const wazeTarget = (o.clientLat && o.clientLng)
+    ? `https://waze.com/ul?ll=${o.clientLat},${o.clientLng}&navigate=yes`
+    : `https://waze.com/ul?q=${encodeURIComponent(o.address || '55 Avenue De Thionville, 57050 Metz')}&navigate=yes`;
+  document.getElementById('trWazeOpenBtn').href = wazeTarget;
+
+  ['trSt1', 'trSt2', 'trSt3', 'trSt4'].forEach(id => document.getElementById(id).className = 'step-pill');
+  const b = document.getElementById('trStatusBadge');
+  if (o.status === 'PREPARING' || o.status === 'SCHEDULED') {
+    document.getElementById('trSt1').classList.add('active');
+    b.textContent = o.status === 'SCHEDULED' ? 'Planifiée' : 'En préparation';
+    b.className = 'pill pill-amber';
+  } else if (o.status === 'READY_FOR_PICKUP') {
+    document.getElementById('trSt1').classList.add('done');
+    document.getElementById('trSt2').classList.add('active');
+    b.textContent = 'Prête — en attente du livreur';
+    b.className = 'pill pill-open';
+  } else if (o.status === 'OUT_FOR_DELIVERY') {
+    document.getElementById('trSt1').classList.add('done');
+    document.getElementById('trSt2').classList.add('done');
+    document.getElementById('trSt3').classList.add('active');
+    b.textContent = 'Livreur en route';
+    b.className = 'pill pill-blue';
+  } else if (o.status === 'DELIVERED') {
+    ['trSt1', 'trSt2', 'trSt3'].forEach(id => document.getElementById(id).classList.add('done'));
+    document.getElementById('trSt4').classList.add('active');
+    b.textContent = 'Livrée';
+    b.className = 'pill pill-open';
+  }
+
+  const strip = document.getElementById('trDriverStrip');
+  if (o.status === 'OUT_FOR_DELIVERY' || o.driver?.startedAt) {
+    strip.style.display = 'flex';
+    document.getElementById('trDriverName').textContent = `${o.driver?.name || 'Votre livreur'} est en route`;
+    document.getElementById('trCallDriverBtn').href = 'tel:' + String(o.driver?.phone || o.restaurantPhone || '').replace(/\s+/g, '');
+    if (o.driver?.location) updateClientMapDriver(o.driver.location);
+  } else {
+    strip.style.display = 'none';
+    updateClientWazeMap();
+  }
+
+  document.getElementById('trMeta').innerHTML = `
+    <div><strong>Client :</strong> ${esc(o.customerName)} (${esc(o.customerPhone)})</div>
+    <div><strong>Livraison :</strong> ${esc(o.address)} ${o.addressDetails ? '• ' + esc(o.addressDetails) : ''}</div>
+    <div><strong>Date :</strong> ${new Date(o.createdAt).toLocaleString('fr-FR')} • ${esc(o.paymentMethod)}</div>
+    ${o.scheduledFor ? `<div style="color:var(--amber);font-weight:600;">Planifiée : ${new Date(o.scheduledFor).toLocaleString('fr-FR')}</div>` : ''}
+  `;
+  document.getElementById('trItems').innerHTML = o.items.map(it => `
+    <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);font-size:13px;">
+      <div><strong>${it.qty}x ${esc(it.name)}</strong>${it.instructions ? `<div style="font-size:11.5px;color:var(--amber);font-weight:600;">${esc(it.instructions)}</div>` : ''}</div>
+      <strong>${euro(it.price * it.qty)}</strong>
+    </div>`).join('');
+  document.getElementById('trSub').textContent = euro(o.subtotal);
+  document.getElementById('trFee').textContent = euro(o.deliveryFee);
+  document.getElementById('trTotal').textContent = euro(o.total);
+  renderChatFeed('trChatFeed', o.messages, 'client');
+}
+
+function renderChatFeed(elId, msgs, myRole) {
+  const box = document.getElementById(elId);
+  if (!msgs?.length) { box.innerHTML = '<div style="text-align:center;color:var(--muted);margin-top:60px;font-size:12.5px;">Aucun message pour le moment.</div>'; return; }
+  box.innerHTML = msgs.map(m => `
+    <div class="bubble ${m.sender === myRole ? 'mine' : 'other'}">
+      <small>${esc(m.senderName)} • ${new Date(m.timestamp).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</small>
+      ${esc(m.text)}
+    </div>`).join('');
+  box.scrollTop = box.scrollHeight;
+}
+
+async function sendClientChat() {
+  const inp = document.getElementById('trChatInput');
+  const text = inp.value.trim();
+  if (!text || !trackedOrder) return;
+  inp.value = '';
+  try {
+    const r = await api(`/api/orders/${trackedOrder.id}/messages`, { method: 'POST', body: JSON.stringify({ text }) });
+    if (r.message && !trackedOrder.messages.some(m => m.id === r.message.id)) {
+      trackedOrder.messages.push(r.message);
+      renderChatFeed('trChatFeed', trackedOrder.messages, 'client');
+    }
+  } catch (err) { showToast(err.message); }
+}
+
+// ==================== ESPACE ADMINSHOP ====================
+async function loadAdminState() {
+  const data = await api('/api/admin/state');
+  adminStore = data.store;
+  menu = data.menu;
+  adminOrders = data.orders;
+  adminUsers = data.users || [];
+  adminPolls = data.polls;
+  reviews = data.reviews || [];
+  adminNotifications = data.notifications || [];
+  unreadNotifications = data.unreadNotifications || 0;
+  renderAdminStats(data.stats);
+  renderAdminStoreBar();
+  renderAdminOrders();
+  renderAdminUsers();
+  renderAdminMenu();
+  renderAdminPolls();
+  renderAdminNotifications();
+  renderAdminSecurity(data.security);
+  fillAdminSettings();
+  updateAudioBanner();
+}
+
+function renderAdminStats(st) {
+  if (!st) return;
+  document.getElementById('statTodayCount').textContent = st.todayCount;
+  document.getElementById('statTodayRev').textContent = euro(st.todayRevenue);
+  document.getElementById('statAvg').textContent = euro(st.avgBasket);
+}
+
+function switchAdminTab(name, btn) {
+  ['orders', 'users', 'menu', 'polls', 'security', 'settings'].forEach(t => {
+    const el = document.getElementById('admTab-' + t);
+    if (el) el.style.display = t === name ? 'block' : 'none';
+  });
+  document.querySelectorAll('#viewAdmin .tab-btn').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+}
+
+function renderAdminStoreBar() {
+  const st = document.getElementById('admStoreStatus');
+  const btn = document.getElementById('admToggleOpenBtn');
+  const sc = document.getElementById('admSchedStatus');
+  if (adminStore.isOpen) {
+    st.textContent = 'Boutique ouverte — réception active'; st.style.color = 'var(--brand-dark)';
+    btn.textContent = 'Fermer la boutique'; btn.className = 'btn btn-danger btn-sm';
+    sc.textContent = '';
+  } else {
+    st.textContent = 'Boutique fermée (commandes planifiées autorisées)'; st.style.color = 'var(--danger)';
+    btn.textContent = 'Ouvrir maintenant'; btn.className = 'btn btn-brand btn-sm';
+    sc.textContent = adminStore.scheduledOpenAt ? `Réouverture auto : ${new Date(adminStore.scheduledOpenAt).toLocaleString('fr-FR')}` : '';
+  }
+}
+
+async function adminToggleOpen() {
+  try {
+    const r = await api('/api/admin/store', { method: 'PUT', body: JSON.stringify({ isOpen: !adminStore.isOpen, scheduledOpenAt: null }) });
+    adminStore = r.store; renderAdminStoreBar();
+    showToast(adminStore.isOpen ? 'Boutique ouverte.' : 'Boutique fermée.');
+  } catch (err) { showToast(err.message); }
+}
+
+async function adminScheduleOpen() {
+  const v = document.getElementById('admSchedOpenInput').value;
+  if (!v) return showToast('Choisissez une date et heure d’ouverture.');
+  try {
+    const r = await api('/api/admin/store', { method: 'PUT', body: JSON.stringify({ isOpen: false, scheduledOpenAt: new Date(v).toISOString() }) });
+    adminStore = r.store; renderAdminStoreBar();
+    showToast('Ouverture automatique planifiée.');
+  } catch (err) { showToast(err.message); }
+}
+
+function renderAdminOrders() {
+  document.getElementById('admOrdBadge').textContent = adminOrders.filter(o => o.status !== 'DELIVERED' && o.status !== 'CANCELLED').length;
+  const late = adminOrders.filter(o => o.status === 'PREPARING' && o.isLate);
+  const lb = document.getElementById('lateAlert');
+  if (late.length) {
+    lb.classList.add('show');
+    document.getElementById('lateAlertText').textContent = `Commande en retard : ${late.map(o => o.orderNumber).join(', ')}`;
+  } else lb.classList.remove('show');
+
+  const grid = document.getElementById('admOrdersGrid');
+  if (!adminOrders.length) {
+    grid.innerHTML = '<div class="panel" style="grid-column:1/-1;text-align:center;color:var(--muted);padding:38px;">Aucune commande pour le moment. Les nouvelles commandes arrivent en direct ici.</div>';
+    return;
+  }
+  grid.innerHTML = adminOrders.map(o => {
+    const cls = o.status === 'DELIVERED' ? 'done'
+      : o.status === 'OUT_FOR_DELIVERY' ? 'out'
+      : o.status === 'READY_FOR_PICKUP' ? 'ready'
+      : o.isLate ? 'late' : '';
+    const badge = o.status === 'DELIVERED' ? '<span class="pill pill-open">Livrée</span>'
+      : o.status === 'OUT_FOR_DELIVERY' ? '<span class="pill pill-blue">En livraison</span>'
+      : o.status === 'READY_FOR_PICKUP' ? '<span class="pill pill-open">Prête au comptoir</span>'
+      : o.status === 'SCHEDULED' ? '<span class="pill pill-neutral">Planifiée</span>'
+      : o.isLate ? '<span class="pill pill-closed">En retard</span>'
+      : '<span class="pill pill-amber">En préparation</span>';
+    return `
+      <div class="ord-card ${cls}">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:18px;">${o.orderNumber}</strong>${badge}
+        </div>
+        ${o.scheduledFor ? `<div style="background:var(--amber-soft);color:var(--amber);padding:6px 10px;border-radius:8px;font-size:12px;font-weight:700;">Planifiée : ${new Date(o.scheduledFor).toLocaleString('fr-FR')}</div>` : ''}
+        <div style="font-size:13px;line-height:1.5;">
+          <strong>${esc(o.customerName)}</strong> • <a href="tel:${esc(o.customerPhone)}" style="color:var(--brand-dark);font-weight:600;text-decoration:none;">${esc(o.customerPhone)}</a><br/>
+          <span style="color:var(--muted);">${esc(o.address)} ${o.addressDetails ? '• ' + esc(o.addressDetails) : ''}</span>
+          ${o.generalNotes ? `<div style="color:var(--amber);font-weight:600;margin-top:2px;">Note : ${esc(o.generalNotes)}</div>` : ''}
+        </div>
+        <div style="background:var(--surface-2);border-radius:10px;padding:10px;font-size:13px;">
+          ${o.items.map(it => `<div style="margin-bottom:5px;"><strong>${it.qty}x ${esc(it.name)}</strong> (${euro(it.price * it.qty)})${it.instructions ? `<div style="color:var(--amber);font-size:11.5px;font-weight:600;">${esc(it.instructions)}</div>` : ''}</div>`).join('')}
+          <div style="border-top:1px solid var(--border);margin-top:6px;padding-top:6px;display:flex;justify-content:space-between;font-weight:700;">
+            <span>Total (${esc(o.paymentMethod)})</span><span style="color:var(--brand-dark);">${euro(o.total)}</span>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${o.paymentStatus === 'AWAITING_REVOLUT' ? `<button class="btn btn-amber btn-sm" onclick="adminConfirmRevolut('${o.id}')">Confirmer Revolut reçu</button>` : ''}
+          <a class="btn btn-ink btn-sm" href="/ticket/${o.id}?token=${encodeURIComponent(token)}" target="_blank">${SVG.printer} Ticket WS</a>
+          ${o.status === 'PREPARING' || o.status === 'SCHEDULED' ? `<button class="btn btn-blue btn-sm" onclick="adminSetStatus('${o.id}','READY_FOR_PICKUP')">Marquer prête</button>` : ''}
+          ${o.status === 'READY_FOR_PICKUP' ? `<button class="btn btn-soft btn-sm" onclick="adminSetStatus('${o.id}','OUT_FOR_DELIVERY')">Parti en livraison</button>` : ''}
+          ${o.status !== 'DELIVERED' ? `<button class="btn btn-brand btn-sm" onclick="adminSetStatus('${o.id}','DELIVERED')">Clôturer</button>` : ''}
+        </div>
+      </div>`;
+  }).join('');
+}
+
+async function adminSetStatus(id, status) {
+  try {
+    const r = await api(`/api/admin/orders/${id}/status`, { method: 'POST', body: JSON.stringify({ status }) });
+    if (r.order) {
+      adminOrders = adminOrders.map(o => o.id === id ? r.order : o);
+      renderAdminOrders();
+      const labels = { READY_FOR_PICKUP: 'prête au comptoir', OUT_FOR_DELIVERY: 'en livraison', DELIVERED: 'clôturée' };
+      showToast(`Commande ${r.order.orderNumber} marquée ${labels[status] || status}.`);
+    }
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function adminConfirmRevolut(id) {
+  try {
+    await api(`/api/admin/orders/${id}/confirm-payment`, { method: 'POST' });
+    await loadAdminState();
+    showToast('Paiement Revolut confirmé et envoyé en cuisine.');
+  } catch (err) { showToast(err.message); }
+}
+
+// --- UTILISATEURS & CONTRÔLE DES PERMISSIONS ---
+function renderAdminUsers() {
+  const clientsOnly = adminUsers.filter(u => u.role === 'client');
+  const staffOnly = adminUsers.filter(u => u.role !== 'client');
+  const buyers = clientsOnly.filter(u => u.ordersCount > 0);
+  const badge = document.getElementById('admUsersBadge');
+  const kpi = document.getElementById('statUsersCount');
+  if (badge) badge.textContent = adminUsers.length;
+  if (kpi) kpi.textContent = clientsOnly.length;
+
+  const summary = document.getElementById('admUsersSummary');
+  if (summary) {
+    summary.innerHTML = `
+      <span class="pill pill-blue">${clientsOnly.length} client(s)</span>
+      <span class="pill pill-open">${buyers.length} ayant commandé</span>
+      <span class="pill pill-amber">${staffOnly.length} staff</span>
+    `;
+  }
+
+  const q = (document.getElementById('admUsersSearch')?.value || '').toLowerCase().trim();
+  const roleFilter = document.getElementById('admUsersRoleFilter')?.value || 'all';
+  const filtered = adminUsers.filter(u => {
+    if (roleFilter === 'client' && u.role !== 'client') return false;
+    if (roleFilter === 'staff' && u.role === 'client') return false;
+    if (!q) return true;
+    return [u.fullName, u.phone, u.username, u.address, u.addressDetails].some(f => String(f || '').toLowerCase().includes(q));
+  });
+
+  const box = document.getElementById('admUsersList');
+  if (!box) return;
+  if (!filtered.length) {
+    box.innerHTML = '<p style="text-align:center;color:var(--muted);padding:26px;">Aucun utilisateur trouvé.</p>';
+    return;
+  }
+
+  const roleLabels = { admin: 'Admin', driver: 'Livreur', client: 'Client' };
+  const rolePills = { admin: 'pill-amber', driver: 'pill-open', client: 'pill-blue' };
+
+  box.innerHTML = filtered.map(u => {
+    const initial = (u.fullName || u.username || '?').trim().charAt(0).toUpperCase();
+    const p = u.permissions || {};
+    const chips = [];
+    if (p.isBlocked) chips.push('<span class="perm-chip blocked">Compte bloqué</span>');
+    else {
+      if (!p.canOrder) chips.push('<span class="perm-chip blocked">Commande bloquée</span>');
+      if (p.canDeliver) chips.push('<span class="perm-chip">Livraison</span>');
+      if (p.canManageOrders) chips.push('<span class="perm-chip">Commandes</span>');
+      if (p.canManageMenu) chips.push('<span class="perm-chip">Menu</span>');
+      if (p.canManageStore) chips.push('<span class="perm-chip">Réglages</span>');
+      if (p.canManageUsers) chips.push('<span class="perm-chip">Utilisateurs</span>');
+    }
+    const isPrimaryAdmin = u.id === 'sys-admin';
+    return `
+      <div class="user-row">
+        <div style="display:flex;gap:12px;align-items:flex-start;flex:1;min-width:240px;">
+          <div class="user-avatar">${esc(initial)}</div>
+          <div style="font-size:13px;line-height:1.5;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:14.5px;">${esc(u.fullName)}</strong>
+              <span class="pill ${rolePills[u.role] || 'pill-neutral'}" style="padding:2px 9px;font-size:11px;">${roleLabels[u.role] || u.role}</span>
+              ${u.username && u.username !== u.phone ? `<span style="font-size:11.5px;color:var(--muted);">@${esc(u.username)}</span>` : ''}
+            </div>
+            <div>${u.phone ? `<a href="tel:${esc(u.phone)}" style="color:var(--brand-dark);font-weight:600;text-decoration:none;">${esc(u.phone)}</a>` : '—'} • <span style="color:var(--muted);">${esc(u.address || 'Adresse non renseignée')}${u.addressDetails ? ' (' + esc(u.addressDetails) + ')' : ''}</span></div>
+            <div style="font-size:11px;color:var(--muted);">Inscrit le ${new Date(u.createdAt).toLocaleString('fr-FR')}${u.lastOrderAt ? ` • Dernière commande : ${new Date(u.lastOrderAt).toLocaleDateString('fr-FR')}` : ''}</div>
+            ${chips.length ? `<div style="margin-top:4px;">${chips.join('')}</div>` : ''}
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px;">
+          <div style="text-align:right;font-size:12px;">
+            <strong>${u.ordersCount}</strong> commande(s) • <strong style="color:var(--brand-dark);">${euro(u.totalSpent)}</strong>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${!isPrimaryAdmin ? `<button class="btn btn-ink btn-sm" onclick="openUserPermModal('${u.id}')">${SVG.shield} Permissions</button>` : '<span class="pill pill-neutral" style="font-size:11px;">Compte principal</span>'}
+            ${u.phone ? `<a href="tel:${esc(u.phone)}" class="btn btn-soft btn-sm">${SVG.phone}</a>` : ''}
+            ${!isPrimaryAdmin && u.id !== 'sys-driver' ? `<button class="btn btn-danger-soft btn-sm" onclick="adminDeleteUser('${u.id}','${esc(u.fullName).replace(/'/g, "\\'")}')">${SVG.trash}</button>` : ''}
+          </div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function openUserPermModal(userId) {
+  const u = adminUsers.find(x => x.id === userId);
+  if (!u) return;
+  permTargetUserId = u.id;
+  document.getElementById('permUserTitle').textContent = `Permissions — ${u.fullName}`;
+  document.getElementById('permUserSub').textContent = `${u.phone || u.username} • Inscrit le ${new Date(u.createdAt).toLocaleDateString('fr-FR')}`;
+  document.getElementById('permRoleSelect').value = u.role || 'client';
+  const p = u.permissions || {};
+  document.getElementById('pCanOrder').checked = p.canOrder !== false;
+  document.getElementById('pCanReview').checked = p.canReview !== false;
+  document.getElementById('pCanChat').checked = p.canChat !== false;
+  document.getElementById('pCanDeliver').checked = Boolean(p.canDeliver);
+  document.getElementById('pCanManageOrders').checked = Boolean(p.canManageOrders);
+  document.getElementById('pCanManageMenu').checked = Boolean(p.canManageMenu);
+  document.getElementById('pCanManageStore').checked = Boolean(p.canManageStore);
+  document.getElementById('pCanManageUsers').checked = Boolean(p.canManageUsers);
+  document.getElementById('pIsBlocked').checked = Boolean(p.isBlocked);
+  document.getElementById('userPermModal').classList.add('open');
+}
+
+function applyRolePresetToPerms() {
+  const role = document.getElementById('permRoleSelect').value;
+  document.getElementById('pCanOrder').checked = true;
+  document.getElementById('pCanReview').checked = true;
+  document.getElementById('pCanChat').checked = true;
+  document.getElementById('pCanDeliver').checked = (role === 'driver' || role === 'admin');
+  document.getElementById('pCanManageOrders').checked = (role === 'admin');
+  document.getElementById('pCanManageMenu').checked = (role === 'admin');
+  document.getElementById('pCanManageStore').checked = (role === 'admin');
+  document.getElementById('pCanManageUsers').checked = (role === 'admin');
+  document.getElementById('pIsBlocked').checked = false;
+}
+
+async function saveUserPermissions() {
+  if (!permTargetUserId) return;
+  try {
+    const r = await api(`/api/admin/users/${permTargetUserId}/permissions`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        role: document.getElementById('permRoleSelect').value,
+        permissions: {
+          canOrder: document.getElementById('pCanOrder').checked,
+          canReview: document.getElementById('pCanReview').checked,
+          canChat: document.getElementById('pCanChat').checked,
+          canDeliver: document.getElementById('pCanDeliver').checked,
+          canManageOrders: document.getElementById('pCanManageOrders').checked,
+          canManageMenu: document.getElementById('pCanManageMenu').checked,
+          canManageStore: document.getElementById('pCanManageStore').checked,
+          canManageUsers: document.getElementById('pCanManageUsers').checked,
+          isBlocked: document.getElementById('pIsBlocked').checked
+        }
+      })
+    });
+    if (r.users) adminUsers = r.users;
+    renderAdminUsers();
+    closeModal('userPermModal');
+    showToast('Permissions enregistrées.');
+  } catch (err) { showToast(err.message); }
+}
+
+async function adminDeleteUser(userId, name) {
+  if (!confirm(`Supprimer le compte "${name}" ?`)) return;
+  try {
+    const r = await api(`/api/admin/users/${userId}`, { method: 'DELETE' });
+    adminUsers = r.users || adminUsers.filter(u => u.id !== userId);
+    renderAdminUsers();
+    showToast('Compte supprimé.');
+  } catch (err) { showToast(err.message); }
+}
+
+// --- MENU : MODIFIER NOM / PRIX / PHOTO + RUPTURE EN 1 CLIC ---
+function renderAdminMenu() {
+  const q = (document.getElementById('admMenuSearch')?.value || '').toLowerCase();
+  const list = menu.filter(m => !q || m.name.toLowerCase().includes(q) || m.category.toLowerCase().includes(q));
+  document.getElementById('admMenuList').innerHTML = list.map(m => `
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);gap:10px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:11px;flex:1;min-width:210px;">
+        <img src="${m.img}" style="width:48px;height:48px;border-radius:10px;object-fit:cover;border:1px solid var(--border);" alt="" />
+        <div>
+          <strong>${esc(m.name)}</strong> • ${euro(m.price)}
+          <div style="font-size:11.5px;color:var(--muted);">${esc(m.category)}</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:7px;align-items:center;">
+        <button class="btn btn-soft btn-sm" onclick="openEditProductModal('${m.id}')">${SVG.edit} Modifier</button>
+        <button class="btn btn-sm ${m.available ? 'btn-brand' : 'btn-danger'}" onclick="adminToggleItem('${m.id}',${!m.available})">
+          ${m.available ? 'En stock' : 'Rupture'}
+        </button>
+      </div>
+    </div>`).join('');
+}
+
+async function adminToggleItem(id, available) {
+  try {
+    const r = await api(`/api/admin/menu/${id}/availability`, { method: 'PATCH', body: JSON.stringify({ available }) });
+    if (r.menu) menu = r.menu;
+    else menu = menu.map(m => m.id === id ? { ...m, available } : m);
+    renderAdminMenu();
+    renderMenu();
+    showToast(available ? 'Produit remis en stock.' : 'Produit mis en rupture.');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+function openEditProductModal(itemId) {
+  const m = menu.find(x => x.id === itemId);
+  if (!m) return;
+  editingProductId = m.id;
+  document.getElementById('epImgPrev').src = m.img || '';
+  document.getElementById('epImg').value = m.img || '';
+  document.getElementById('epImgFile').value = '';
+  document.getElementById('epName').value = m.name || '';
+  document.getElementById('epPrice').value = m.price ?? 0;
+  document.getElementById('epCat').value = m.category || '';
+  document.getElementById('epDesc').value = m.desc || '';
+  document.getElementById('epPopular').checked = Boolean(m.popular);
+  document.getElementById('epAvailable').checked = Boolean(m.available);
+  document.getElementById('editProductModal').classList.add('open');
+}
+
+// Compression & upload direct d'une photo depuis téléphone ou PC
+async function handleProductPhotoSelect(fileInput, targetUrlInputId, previewImgId) {
+  const file = fileInput.files?.[0];
+  if (!file) return;
+  showToast('Envoi de la photo en cours...');
+  try {
+    const dataUrl = await compressImageFile(file, 900, 0.84);
+    const res = await api('/api/admin/upload-image', { method: 'POST', body: JSON.stringify({ dataUrl }) });
+    document.getElementById(targetUrlInputId).value = res.url;
+    const prev = document.getElementById(previewImgId);
+    if (prev) { prev.src = res.url; prev.style.display = 'block'; }
+    showToast('Photo importée avec succès.');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+function compressImageFile(file, maxWidth = 900, quality = 0.84) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Impossible de lire cette image.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Image invalide.'));
+      img.onload = () => {
+        const scale = Math.min(1, maxWidth / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function saveEditedProduct() {
+  if (!editingProductId) return;
+  try {
+    const r = await api(`/api/admin/menu/${editingProductId}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        name: document.getElementById('epName').value.trim(),
+        price: Number(document.getElementById('epPrice').value),
+        category: document.getElementById('epCat').value.trim(),
+        desc: document.getElementById('epDesc').value.trim(),
+        img: document.getElementById('epImg').value.trim(),
+        popular: document.getElementById('epPopular').checked,
+        available: document.getElementById('epAvailable').checked
+      })
+    });
+    if (r.menu) menu = r.menu;
+    renderAdminMenu();
+    renderMenu();
+    closeModal('editProductModal');
+    showToast('Produit modifié et mis à jour en direct.');
+  } catch (err) { showToast(err.message); }
+}
+
+async function deleteEditedProduct() {
+  if (!editingProductId || !confirm('Supprimer définitivement ce produit du menu ?')) return;
+  try {
+    const r = await api(`/api/admin/menu/${editingProductId}`, { method: 'DELETE' });
+    if (r.menu) menu = r.menu;
+    renderAdminMenu();
+    renderMenu();
+    closeModal('editProductModal');
+    showToast('Produit supprimé du catalogue.');
+  } catch (err) { showToast(err.message); }
+}
+
+async function adminAddMenu() {
+  try {
+    const r = await api('/api/admin/menu', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: document.getElementById('nmName').value,
+        price: Number(document.getElementById('nmPrice').value),
+        category: document.getElementById('nmCat').value,
+        img: document.getElementById('nmImg').value || undefined,
+        desc: document.getElementById('nmDesc').value
+      })
+    });
+    if (r.menu) menu = r.menu;
+    renderAdminMenu();
+    renderMenu();
+    ['nmName', 'nmPrice', 'nmDesc', 'nmImg', 'nmImgFile'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+    document.getElementById('nmImgPrev').style.display = 'none';
+    showToast('Produit ajouté au menu.');
+  } catch (err) { showToast(err.message); }
+}
+
+// --- SONDAGES, AVIS PRIVÉS & NOTIFICATIONS ADMIN ---
+function renderAdminPolls() {
+  document.getElementById('admPollsList').innerHTML = adminPolls.map(p => `
+    <div style="border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <strong style="font-size:13px;">${esc(p.question)}</strong>
+        <button class="btn btn-danger-soft btn-sm" onclick="adminDeletePoll('${p.id}')">Supprimer</button>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-top:6px;">
+        ${p.options.map(o => `${esc(o.label)} : <b>${o.votes} (${o.percent}%)</b>`).join(' • ')}
+      </div>
+    </div>`).join('') || '<p style="color:var(--muted);font-size:13px;">Aucun sondage.</p>';
+
+  const revBadge = document.getElementById('admRevBadge');
+  if (revBadge) revBadge.textContent = reviews.length;
+  const revAvg = document.getElementById('admReviewsAvg');
+  if (revAvg) {
+    revAvg.textContent = reviews.length ? `Moyenne : ${(reviews.reduce((s, r) => s + r.rating, 0) / reviews.length).toFixed(1)} / 5` : '';
+  }
+
+  document.getElementById('admReviewsList').innerHTML = reviews.map(r => `
+    <div class="review-card">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+        <div>
+          <strong>${esc(r.authorName)}</strong>
+          ${r.authorPhone ? `<a href="tel:${esc(r.authorPhone)}" style="font-size:11.5px;color:var(--brand-dark);font-weight:600;margin-left:6px;text-decoration:none;">${esc(r.authorPhone)}</a>` : ''}
+          <div style="color:#eab308;font-weight:700;margin-top:2px;">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)} <span style="font-size:11.5px;color:var(--muted);font-weight:500;">${r.itemName ? '• ' + esc(r.itemName) : '• Boutique'}</span></div>
+        </div>
+        <button class="btn btn-soft btn-sm" onclick="adminDeleteReview('${r.id}')">${SVG.trash}</button>
+      </div>
+      <div style="margin-top:5px;">${esc(r.comment)}</div>
+      <div style="font-size:11px;color:var(--muted);margin-top:4px;">${new Date(r.createdAt).toLocaleString('fr-FR')}</div>
+    </div>`).join('') || '<p style="color:var(--muted);font-size:13px;padding:12px 0;">Aucun avis privé pour le moment.</p>';
+}
+
+async function adminDeleteReview(id) {
+  try {
+    const r = await api(`/api/admin/reviews/${id}`, { method: 'DELETE' });
+    reviews = r.reviews || reviews.filter(x => x.id !== id);
+    renderAdminPolls();
+    showToast('Avis supprimé.');
+  } catch (err) { showToast(err.message); }
+}
+
+async function adminCreatePoll() {
+  const question = document.getElementById('npQuestion').value;
+  const options = document.getElementById('npOptions').value.split('\n').map(s => s.trim()).filter(Boolean);
+  try {
+    await api('/api/admin/polls', { method: 'POST', body: JSON.stringify({ question, options }) });
+    document.getElementById('npQuestion').value = ''; document.getElementById('npOptions').value = '';
+    await loadAdminState();
+    showToast('Sondage publié.');
+  } catch (err) { showToast(err.message); }
+}
+async function adminDeletePoll(id) { await api(`/api/admin/polls/${id}`, { method: 'DELETE' }); await loadAdminState(); }
+
+function renderAdminNotifications() {
+  const badge = document.getElementById('admNotifBadge');
+  if (badge) { badge.textContent = unreadNotifications; badge.style.display = unreadNotifications > 0 ? 'inline-block' : 'none'; }
+  const list = document.getElementById('adminNotifList');
+  if (!list) return;
+  if (!adminNotifications.length) {
+    list.innerHTML = '<p style="text-align:center;color:var(--muted);padding:24px;">Aucune notification pour le moment.</p>';
+    return;
+  }
+  list.innerHTML = adminNotifications.map(n => `
+    <div class="notif-item ${n.isRead ? '' : 'unread'}" onclick="handleAdminNotifClick('${n.id}','${n.type}')">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <strong style="font-size:13px;">${esc(n.title)}</strong>
+        <span style="font-size:10.5px;color:var(--muted);white-space:nowrap;">${new Date(n.createdAt).toLocaleString('fr-FR')}</span>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-top:4px;">${esc(n.body)}</div>
+    </div>`).join('');
+}
+
+function openAdminNotifModal() { renderAdminNotifications(); document.getElementById('adminNotifModal').classList.add('open'); }
+async function handleAdminNotifClick(id, type) {
+  const r = await api('/api/admin/notifications/read', { method: 'POST', body: JSON.stringify({ id }) }).catch(() => null);
+  if (r) { adminNotifications = r.notifications; unreadNotifications = r.unreadNotifications; renderAdminNotifications(); }
+  closeModal('adminNotifModal');
+  if (type === 'order') switchAdminTab('orders', document.getElementById('tabBtnOrders'));
+  else if (type === 'user') switchAdminTab('users', document.getElementById('tabBtnUsers'));
+  else if (type === 'review') switchAdminTab('polls', document.getElementById('tabBtnPolls'));
+}
+async function markAllAdminNotifsRead() {
+  const r = await api('/api/admin/notifications/read', { method: 'POST', body: JSON.stringify({}) }).catch(() => null);
+  if (r) { adminNotifications = r.notifications; unreadNotifications = r.unreadNotifications; renderAdminNotifications(); }
+}
+async function adminSendTestNotification() {
+  try {
+    await enableAdminAlertsAndAudio(true);
+    await sendBrowserNotification('Original’s — Notification de test', 'Votre alerte commande est bien active.');
+    const r = await api('/api/admin/notifications/test', { method: 'POST' });
+    adminNotifications = r.notifications || adminNotifications;
+    unreadNotifications = r.unreadNotifications ?? unreadNotifications;
+    renderAdminNotifications();
+    const ext = (r.external || []).map(x => `${x.channel}: ${x.ok ? 'OK' : 'Erreur'}`).join(' • ');
+    showToast(ext ? `Notification test envoyée (${ext})` : 'Notification test envoyée.');
+  } catch (err) { showToast(err.message); }
+}
+
+function renderAdminSecurity(sec) {
+  if (!sec) return;
+  document.getElementById('admSecBadge').textContent = sec.activeBans?.length || 0;
+  document.getElementById('admBansList').innerHTML = sec.activeBans?.length
+    ? sec.activeBans.map(b => `
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border);gap:8px;">
+          <div><strong>${esc(b.ip)}</strong> (${b.minutesLeft} min)<div style="font-size:11.5px;color:var(--danger);">${esc(b.reason)}</div></div>
+          <button class="btn btn-soft btn-sm" onclick="adminUnbanIp('${esc(b.ip)}')">Débloquer</button>
+        </div>`).join('')
+    : '<p style="color:var(--brand-dark);font-weight:600;padding:10px 0;">Aucune IP bloquée.</p>';
+  document.getElementById('admSecLogs').innerHTML = sec.recentLogs?.length
+    ? sec.recentLogs.map(l => `
+        <div style="padding:7px 0;border-bottom:1px solid var(--border);">
+          <strong style="color:${l.severity === 'critical' ? 'var(--danger)' : 'var(--amber)'};">[${esc(l.type)}]</strong>
+          <code>${esc(l.ip)}</code> — ${esc(l.detail)}
+          <div style="font-size:10.5px;color:var(--muted);">${new Date(l.at).toLocaleString('fr-FR')}</div>
+        </div>`).join('')
+    : '<p style="color:var(--muted);padding:10px 0;">Aucune tentative suspecte détectée.</p>';
+}
+async function adminUnbanIp(ip) {
+  const r = await api('/api/admin/security/unban', { method: 'POST', body: JSON.stringify({ ip }) });
+  renderAdminSecurity(r.security);
+  showToast('IP débloquée.');
+}
+
+// --- RÉGLAGES & REVOLUT ---
+function togglePayProviderFields() {
+  const p = document.getElementById('asPayProvider')?.value;
+  ['revolut_me', 'revolut_merchant', 'stripe'].forEach(k => {
+    const el = document.getElementById('payBox-' + k);
+    if (el) el.style.display = p === k ? 'block' : 'none';
+  });
+  updateRevTagPreview();
+}
+
+function updateRevTagPreview() {
+  const el = document.getElementById('revTagPreview');
+  const raw = (document.getElementById('asRevTag')?.value || '').replace(/^https?:\/\/(www\.)?revolut\.me\//i, '').replace(/^@/, '').trim();
+  if (!el) return;
+  el.textContent = raw ? `Lien de paiement client : https://revolut.me/${raw}` : '';
+}
+
+function fillAdminSettings() {
+  document.getElementById('asName').value = adminStore.restaurantName || '';
+  document.getElementById('asPhone').value = adminStore.phone || '';
+  document.getElementById('asFee').value = adminStore.deliveryFee ?? 5;
+  document.getElementById('asLate').value = adminStore.prepMinutesBeforeLate ?? 15;
+  const n = adminStore.notifications || {};
+  document.getElementById('asRingtone').value = n.ringtone || 'uber_pro';
+  const vol = typeof n.soundVolume === 'number' ? n.soundVolume : 1.0;
+  document.getElementById('asVolume').value = vol;
+  document.getElementById('asVolLabel').textContent = Math.round(vol * 100) + '%';
+  document.getElementById('asRepeatRing').checked = n.repeatUntilAck !== false;
+  document.getElementById('asNtfyTopic').value = n.ntfyTopic || '';
+  document.getElementById('asDiscordWebhook').value = '';
+  document.getElementById('asDiscordWebhook').placeholder = n.discordConfigured ? `Configuré (${n.discordMasked})` : 'https://discord.com/api/webhooks/...';
+  document.getElementById('asTgToken').value = '';
+  document.getElementById('asTgToken').placeholder = n.telegramConfigured ? 'Configuré' : '123456:ABC...';
+  document.getElementById('asTgChatId').value = n.telegramChatId || '';
+  updateBrowserNotifState();
+
+  document.getElementById('asPayProvider').value = adminStore.paymentProvider || 'test';
+  document.getElementById('asRevName').value = adminStore.revolutAccountName || 'Original’s Metz';
+  document.getElementById('asRevTag').value = adminStore.revolutMeTag || '';
+  document.getElementById('asRevIban').value = adminStore.revolutIban || '';
+  document.getElementById('asRevKey').value = '';
+  document.getElementById('asRevKey').placeholder = adminStore.revolutMerchantConfigured ? `Configurée (${adminStore.revolutKeyMasked})` : 'sk_...';
+  document.getElementById('asRevSandbox').checked = adminStore.revolutSandbox !== false;
+  document.getElementById('asStripe').value = '';
+  document.getElementById('asStripe').placeholder = adminStore.stripeConfigured ? `Configurée (${adminStore.stripeKeyMasked})` : 'sk_test_... ou sk_live_...';
+  togglePayProviderFields();
+
+  document.getElementById('asPrintMode').value = adminStore.printer?.mode || 'browser_auto';
+  document.getElementById('asPrintHost').value = adminStore.printer?.host || '';
+  document.getElementById('asPrintPort').value = adminStore.printer?.port || 9100;
+  document.getElementById('asPrintWin').value = adminStore.printer?.windowsPrinterName || '';
+}
+
+async function adminSaveSettings() {
+  try {
+    const r = await api('/api/admin/store', {
+      method: 'PUT',
+      body: JSON.stringify({
+        restaurantName: document.getElementById('asName').value,
+        phone: document.getElementById('asPhone').value,
+        deliveryFee: Number(document.getElementById('asFee').value),
+        prepMinutesBeforeLate: Number(document.getElementById('asLate').value),
+        notifications: {
+          ringtone: document.getElementById('asRingtone').value,
+          soundVolume: Number(document.getElementById('asVolume').value),
+          repeatUntilAck: document.getElementById('asRepeatRing').checked,
+          ntfyTopic: document.getElementById('asNtfyTopic').value.trim(),
+          discordWebhook: document.getElementById('asDiscordWebhook').value.trim(),
+          telegramBotToken: document.getElementById('asTgToken').value.trim(),
+          telegramChatId: document.getElementById('asTgChatId').value.trim()
+        },
+        paymentProvider: document.getElementById('asPayProvider').value,
+        revolutAccountName: document.getElementById('asRevName').value.trim(),
+        revolutMeTag: document.getElementById('asRevTag').value.trim(),
+        revolutIban: document.getElementById('asRevIban').value.trim(),
+        revolutSecretKey: document.getElementById('asRevKey').value.trim(),
+        revolutSandbox: document.getElementById('asRevSandbox').checked,
+        stripeSecretKey: document.getElementById('asStripe').value.trim(),
+        printer: {
+          mode: document.getElementById('asPrintMode').value,
+          host: document.getElementById('asPrintHost').value.trim(),
+          port: Number(document.getElementById('asPrintPort').value) || 9100,
+          windowsPrinterName: document.getElementById('asPrintWin').value.trim()
+        }
+      })
+    });
+    adminStore = r.store;
+    renderAdminStoreBar();
+    updateRevTagPreview();
+    showToast('Configuration enregistrée.');
+  } catch (err) { showToast(err.message); }
+}
+
+// ==================== ESPACE LIVREUR (WAZE METZ + OSM GPS) ====================
+async function loadDriverOrders() {
+  document.getElementById('drvListSection').style.display = 'block';
+  document.getElementById('drvActiveSection').style.display = 'none';
+  const res = await api('/api/driver/orders');
+  driverOrders = res.orders || [];
+  const box = document.getElementById('drvOrdersList');
+  box.innerHTML = driverOrders.length
+    ? driverOrders.map(o => `
+        <div style="border:1px solid var(--border);border-radius:12px;padding:13px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div>
+            <strong>${o.orderNumber} — ${esc(o.customerName)}</strong>
+            <div style="font-size:12px;color:var(--muted);margin-top:2px;">${esc(o.address)} • ${euro(o.total)}</div>
+          </div>
+          <button class="btn btn-brand btn-sm" onclick="loadDriverOrderByTicket('${o.ticketQrToken}')">
+            ${o.status === 'OUT_FOR_DELIVERY' ? 'Reprendre' : 'Ouvrir la course →'}
+          </button>
+        </div>`).join('')
+    : '<p style="text-align:center;color:var(--muted);padding:24px;">Aucune course en attente.</p>';
+}
+
+async function loadDriverOrderByTicket(ticketToken) {
+  const res = await api(`/api/driver/by-ticket/${ticketToken}`);
+  activeDriverOrder = res.order;
+  document.getElementById('drvListSection').style.display = 'none';
+  document.getElementById('drvActiveSection').style.display = 'block';
+  switchDriverMapMode('waze');
+  renderDriverActiveOrder();
+  connectOrderSSE(activeDriverOrder.id);
+}
+
+function driverBackToList() {
+  if (simGpsTimer) { clearInterval(simGpsTimer); simGpsTimer = null; }
+  if (gpsWatchId !== null) { navigator.geolocation.clearWatch(gpsWatchId); gpsWatchId = null; }
+  activeDriverOrder = null;
+  history.replaceState({}, '', '/');
+  loadDriverOrders();
+}
+
+function switchDriverMapMode(mode) {
+  driverMapMode = mode;
+  document.getElementById('dMapTabWaze').classList.toggle('active', mode === 'waze');
+  document.getElementById('dMapTabLive').classList.toggle('active', mode === 'osm');
+  document.getElementById('driverWazeWrap').style.display = mode === 'waze' ? 'block' : 'none';
+  document.getElementById('driverMap').style.display = mode === 'osm' ? 'block' : 'none';
+  if (mode === 'waze') {
+    const lat = activeDriverOrder?.clientLat || store?.lat || 49.1315;
+    const lng = activeDriverOrder?.clientLng || store?.lng || 6.1710;
+    document.getElementById('driverWazeFrame').src = buildWazeEmbedUrl(lat, lng, 15);
+  } else {
+    initDriverMap();
+  }
+}
+
+function initDriverMap() {
+  if (driverMap) { driverMap.remove(); driverMap = null; }
+  const rLat = store?.lat || 49.1315, rLng = store?.lng || 6.1710;
+  driverMap = L.map('driverMap').setView([rLat, rLng], 14);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(driverMap);
+  L.marker([rLat, rLng], { icon: makePinIcon('Resto', '#141517') }).addTo(driverMap);
+  dHomeMarker = null; dDriverMarker = null; dRouteLine = null;
+  if (activeDriverOrder?.clientLat && activeDriverOrder?.clientLng) {
+    dHomeMarker = L.marker([activeDriverOrder.clientLat, activeDriverOrder.clientLng], { icon: makePinIcon('Client', '#1d4ed8') }).addTo(driverMap);
+    driverMap.fitBounds([[rLat, rLng], [activeDriverOrder.clientLat, activeDriverOrder.clientLng]], { padding: [40, 40] });
+  }
+  setTimeout(() => driverMap && driverMap.invalidateSize(), 120);
+}
+
+function renderDriverActiveOrder() {
+  const o = activeDriverOrder;
+  if (!o) return;
+  document.getElementById('drvOrdTitle').textContent = `${o.orderNumber} — ${o.customerName}`;
+  const b = document.getElementById('drvOrdBadge');
+  const startBtn = document.getElementById('drvStartBtn');
+  if (o.status === 'DELIVERED') {
+    b.textContent = 'Livrée'; b.className = 'pill pill-open'; startBtn.style.display = 'none';
+  } else if (o.status === 'OUT_FOR_DELIVERY') {
+    b.textContent = 'En livraison'; b.className = 'pill pill-blue';
+    startBtn.textContent = 'Réactiver le GPS en direct';
+    document.getElementById('drvSimGpsBtn').style.display = 'inline-flex';
+  } else {
+    b.textContent = 'À récupérer'; b.className = 'pill pill-amber';
+    startBtn.style.display = 'inline-flex';
+  }
+
+  document.getElementById('drvOrdInfo').innerHTML = `
+    <div><strong>Client :</strong> ${esc(o.customerName)} (${esc(o.customerPhone)})</div>
+    <div><strong>Adresse :</strong> ${esc(o.address)} ${o.addressDetails ? '• ' + esc(o.addressDetails) : ''}</div>
+    ${o.generalNotes ? `<div style="color:var(--amber);font-weight:600;">Note : ${esc(o.generalNotes)}</div>` : ''}
+    <div style="margin-top:6px;font-size:12px;color:var(--muted);">${o.items.map(i => `${i.qty}x ${esc(i.name)}`).join(', ')} • <strong>${euro(o.total)}</strong></div>
+  `;
+  document.getElementById('drvWazeBtn').href = (o.clientLat && o.clientLng)
+    ? `https://waze.com/ul?ll=${o.clientLat},${o.clientLng}&navigate=yes`
+    : `https://waze.com/ul?q=${encodeURIComponent(o.address)}&navigate=yes`;
+  document.getElementById('drvCallClientBtn').href = 'tel:' + String(o.customerPhone || '').replace(/\s+/g, '');
+  document.getElementById('drvCallRestoBtn').href = 'tel:' + String(o.restaurantPhone || store?.phone || '').replace(/\s+/g, '');
+  renderChatFeed('drvChatFeed', o.messages, 'driver');
+}
+
+async function driverStartWithGps() {
+  if (!activeDriverOrder) return;
+  const res = await api(`/api/driver/scan-ticket/${activeDriverOrder.ticketQrToken}`, {
+    method: 'POST',
+    body: JSON.stringify({ driverName: user.fullName, driverPhone: user.phone })
+  });
+  activeDriverOrder = res.order;
+  renderDriverActiveOrder();
+  showToast('Course démarrée — le client a été notifié.');
+  if (!navigator.geolocation) {
+    document.getElementById('drvGpsStatus').textContent = 'GPS indisponible sur cet appareil.';
+    return;
+  }
+  document.getElementById('drvGpsStatus').textContent = 'Autorisation GPS en cours...';
+  if (gpsWatchId !== null) navigator.geolocation.clearWatch(gpsWatchId);
+  gpsWatchId = navigator.geolocation.watchPosition(
+    async pos => { await pushDriverLocation(pos.coords.latitude, pos.coords.longitude); },
+    err => { document.getElementById('drvGpsStatus').textContent = `Autorisez le GPS (${err.message}).`; },
+    { enableHighAccuracy: true, maximumAge: 3000 }
+  );
+}
+
+async function pushDriverLocation(lat, lng) {
+  if (!activeDriverOrder) return;
+  await api(`/api/driver/location/${activeDriverOrder.ticketQrToken}`, { method: 'POST', body: JSON.stringify({ lat, lng }) });
+  document.getElementById('drvGpsStatus').textContent = `GPS actif (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
+  if (driverMapMode === 'osm' && driverMap) {
+    const ll = [lat, lng];
+    if (!dDriverMarker) dDriverMarker = L.marker(ll, { icon: makePinIcon('Livreur', '#15803d') }).addTo(driverMap);
+    else dDriverMarker.setLatLng(ll);
+    if (activeDriverOrder.clientLat && activeDriverOrder.clientLng) {
+      const dest = [activeDriverOrder.clientLat, activeDriverOrder.clientLng];
+      if (dRouteLine) dRouteLine.setLatLngs([ll, dest]);
+      else dRouteLine = L.polyline([ll, dest], { color: '#15803d', weight: 4, dashArray: '8,8' }).addTo(driverMap);
+    }
+  }
+}
+
+function driverToggleSimGps() {
+  if (simGpsTimer) { clearInterval(simGpsTimer); simGpsTimer = null; document.getElementById('drvSimGpsBtn').textContent = 'Simuler trajet GPS (Test PC)'; return; }
+  let lat = store?.lat || 49.1315, lng = store?.lng || 6.1710;
+  const tLat = activeDriverOrder?.clientLat || 49.1193, tLng = activeDriverOrder?.clientLng || 6.1757;
+  let step = 0;
+  document.getElementById('drvSimGpsBtn').textContent = 'Arrêter la simulation GPS';
+  const tick = () => { step = Math.min(1, step + 0.12); pushDriverLocation(lat + (tLat - lat) * step, lng + (tLng - lng) * step); };
+  tick();
+  simGpsTimer = setInterval(tick, 2500);
+}
+
+async function driverQuickMsg(txt) { document.getElementById('drvChatInput').value = txt; await sendDriverChat(); }
+async function sendDriverChat() {
+  const inp = document.getElementById('drvChatInput');
+  const text = inp.value.trim();
+  if (!text || !activeDriverOrder) return;
+  inp.value = '';
+  const r = await api(`/api/orders/${activeDriverOrder.id}/messages`, { method: 'POST', body: JSON.stringify({ text }) });
+  if (r.message && !activeDriverOrder.messages.some(m => m.id === r.message.id)) {
+    activeDriverOrder.messages.push(r.message);
+    renderChatFeed('drvChatFeed', activeDriverOrder.messages, 'driver');
+  }
+}
+async function driverCompleteOrder() { if (activeDriverOrder) await completeOrderByClientToken(activeDriverOrder.clientQrToken); }
+async function completeOrderByClientToken(clientToken) {
+  const res = await api(`/api/driver/complete/${clientToken}`, { method: 'POST' });
+  activeDriverOrder = res.order;
+  if (simGpsTimer) { clearInterval(simGpsTimer); simGpsTimer = null; }
+  if (gpsWatchId !== null) { navigator.geolocation.clearWatch(gpsWatchId); gpsWatchId = null; }
+  renderDriverActiveOrder();
+  showToast('Commande clôturée.');
+}
+
+async function driverToggleCamera(mode) {
+  const targetId = mode === 'ticket' ? 'drvQrTicket' : 'drvQrClient';
+  if (html5Qr) { await html5Qr.stop().catch(() => {}); html5Qr = null; document.getElementById(targetId).innerHTML = ''; return; }
+  try {
+    html5Qr = new Html5Qrcode(targetId);
+    await html5Qr.start({ facingMode: 'environment' }, { fps: 10, qrbox: 220 }, async (decoded) => {
+      await html5Qr.stop().catch(() => {}); html5Qr = null; document.getElementById(targetId).innerHTML = '';
+      try {
+        const u = new URL(decoded);
+        if (u.searchParams.get('ticket')) await loadDriverOrderByTicket(u.searchParams.get('ticket'));
+        else if (u.searchParams.get('complete')) await completeOrderByClientToken(u.searchParams.get('complete'));
+      } catch { showToast('QR lu : ' + decoded); }
+    });
+  } catch (err) { showToast('Caméra indisponible : ' + err); }
+}
+
+// --- TEMPS RÉEL (SSE) ---
+function connectPublicSSE() {
+  if (publicSSE) publicSSE.close();
+  publicSSE = new EventSource('/api/events?channels=public');
+  publicSSE.addEventListener('store_updated', e => { store = JSON.parse(e.data).store; renderStoreHero(); renderNavbar(); });
+  publicSSE.addEventListener('menu_updated', e => { menu = JSON.parse(e.data).menu; renderMenu(); if (hasAdminAccess(user)) renderAdminMenu(); });
+  publicSSE.addEventListener('polls_updated', e => {
+    const incoming = JSON.parse(e.data).polls;
+    polls = incoming.map(np => ({ ...np, userVote: polls.find(op => op.id === np.id)?.userVote ?? null }));
+    renderPolls();
+  });
+}
+
+function connectRoleSSE(roleChannel) {
+  if (roleSSE) roleSSE.close();
+  roleSSE = new EventSource(`/api/events?channels=${roleChannel}&token=${encodeURIComponent(token)}`);
+  if (roleChannel === 'admin') {
+    roleSSE.addEventListener('order_new', e => {
+      const { order, stats, notification, unreadNotifications: uc, users: updatedUsers } = JSON.parse(e.data);
+      adminOrders = [order, ...adminOrders.filter(o => o.id !== order.id)];
+      if (stats) renderAdminStats(stats);
+      if (updatedUsers) { adminUsers = updatedUsers; renderAdminUsers(); }
+      if (notification) {
+        adminNotifications = [notification, ...adminNotifications.filter(n => n.id !== notification.id)];
+        unreadNotifications = uc ?? (unreadNotifications + 1);
+        renderAdminNotifications();
+      }
+      renderAdminOrders();
+      triggerNewOrderAlert(order);
+      showToast(`Nouvelle commande ${order.orderNumber} (${euro(order.total)})`);
+      if (adminStore?.printer?.mode === 'browser_auto' && adminStore?.printer?.autoPrint) {
+        window.open(`/ticket/${order.id}?autoprint=1&token=${encodeURIComponent(token)}`, '_blank', 'width=420,height=720');
+      }
+    });
+    roleSSE.addEventListener('user_registered', e => {
+      const { user: newUser, users: updatedUsers, notification, unreadNotifications: uc } = JSON.parse(e.data);
+      if (updatedUsers) { adminUsers = updatedUsers; renderAdminUsers(); }
+      if (notification) {
+        adminNotifications = [notification, ...adminNotifications.filter(n => n.id !== notification.id)];
+        unreadNotifications = uc ?? (unreadNotifications + 1);
+        renderAdminNotifications();
+      }
+      showToast(`Nouveau client inscrit : ${newUser?.fullName || ''}`);
+    });
+    roleSSE.addEventListener('users_updated', e => { adminUsers = JSON.parse(e.data).users || adminUsers; renderAdminUsers(); });
+    roleSSE.addEventListener('review_new', e => {
+      const { reviews: allRev, review, notification, unreadNotifications: uc } = JSON.parse(e.data);
+      if (allRev) reviews = allRev;
+      if (notification) {
+        adminNotifications = [notification, ...adminNotifications.filter(n => n.id !== notification.id)];
+        unreadNotifications = uc ?? (unreadNotifications + 1);
+        renderAdminNotifications();
+      }
+      renderAdminPolls();
+      showToast(`Nouvel avis privé (${review?.rating || 5}/5) de ${review?.authorName || 'un client'}`);
+    });
+    roleSSE.addEventListener('reviews_updated', e => { reviews = JSON.parse(e.data).reviews || reviews; renderAdminPolls(); });
+    roleSSE.addEventListener('menu_updated', e => { menu = JSON.parse(e.data).menu || menu; renderAdminMenu(); });
+    roleSSE.addEventListener('order_updated', e => {
+      const { order } = JSON.parse(e.data);
+      adminOrders = adminOrders.map(o => o.id === order.id ? order : o);
+      renderAdminOrders();
+    });
+    roleSSE.addEventListener('orders_late_batch', e => {
+      const { lateOrders } = JSON.parse(e.data);
+      lateOrders.forEach(lo => { const t = adminOrders.find(o => o.id === lo.orderId); if (t) t.isLate = true; });
+      renderAdminOrders();
+      playLateSiren();
+    });
+    roleSSE.addEventListener('chat_message', e => {
+      const d = JSON.parse(e.data);
+      if (d.message?.sender !== 'restaurant') showToast(`Message ${d.orderNumber || ''} (${d.message.senderName}) : ${d.message.text}`);
+    });
+    roleSSE.addEventListener('store_updated', e => { adminStore = JSON.parse(e.data).store; renderAdminStoreBar(); });
+  } else if (roleChannel === 'driver') {
+    roleSSE.addEventListener('order_new', () => { playChime(); if (!activeDriverOrder) loadDriverOrders(); });
+    roleSSE.addEventListener('order_updated', () => { if (!activeDriverOrder) loadDriverOrders(); });
+  }
+}
+
+function connectOrderSSE(orderId) {
+  if (orderSSE) orderSSE.close();
+  orderSSE = new EventSource(`/api/events?channels=order:${orderId}&token=${encodeURIComponent(token)}`);
+  orderSSE.addEventListener('driver_on_the_way', e => {
+    const o = JSON.parse(e.data).order;
+    if (trackedOrder && trackedOrder.id === o.id) {
+      trackedOrder = o; renderTrackedOrder();
+      playChime();
+      showToast('Votre livreur vient de partir, il est en route.');
+    }
+  });
+  orderSSE.addEventListener('driver_location', e => {
+    const d = JSON.parse(e.data);
+    if (trackedOrder && trackedOrder.id === d.orderId) {
+      trackedOrder.driver = { ...(trackedOrder.driver || {}), location: d.location };
+      updateClientMapDriver(d.location);
+    }
+  });
+  orderSSE.addEventListener('chat_message', e => {
+    const { orderId: oid, message } = JSON.parse(e.data);
+    if (trackedOrder && trackedOrder.id === oid && !trackedOrder.messages.some(m => m.id === message.id)) {
+      trackedOrder.messages.push(message);
+      renderChatFeed('trChatFeed', trackedOrder.messages, 'client');
+      if (message.sender !== 'client') { playChime(); showToast(`${message.senderName} : ${message.text}`); }
+    }
+    if (activeDriverOrder && activeDriverOrder.id === oid && !activeDriverOrder.messages.some(m => m.id === message.id)) {
+      activeDriverOrder.messages.push(message);
+      renderChatFeed('drvChatFeed', activeDriverOrder.messages, 'driver');
+      if (message.sender !== 'driver') { playChime(); showToast(`${message.senderName} : ${message.text}`); }
+    }
+  });
+  orderSSE.addEventListener('order_delivered', e => {
+    const o = JSON.parse(e.data).order;
+    if (trackedOrder && trackedOrder.id === o.id) {
+      trackedOrder = o; renderTrackedOrder();
+      playChime(); showToast('Commande livrée. Bon appétit.');
+    }
+  });
+  orderSSE.addEventListener('order_updated', e => {
+    const o = JSON.parse(e.data).order;
+    if (trackedOrder && trackedOrder.id === o.id) { trackedOrder = o; renderTrackedOrder(); }
+    if (activeDriverOrder && activeDriverOrder.id === o.id) { activeDriverOrder = o; renderDriverActiveOrder(); }
+  });
+}
+
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+
+bootstrap();
