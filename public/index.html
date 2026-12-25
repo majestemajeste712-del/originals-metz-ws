@@ -302,6 +302,7 @@
 
     <div class="tabs-bar">
       <button id="tabBtnOrders" class="tab-btn active" onclick="switchAdminTab('orders',this)">Commandes (<span id="admOrdBadge">0</span>)</button>
+      <button id="tabBtnFleet" class="tab-btn" onclick="switchAdminTab('fleet',this)">Flotte &amp; Livreurs (<span id="admFleetBadge">0</span>)</button>
       <button id="tabBtnAnalytics" class="tab-btn" onclick="switchAdminTab('analytics',this)">Stats &amp; Compta</button>
       <button id="tabBtnPromos" class="tab-btn" onclick="switchAdminTab('promos',this)">Codes Promo (<span id="admPromoBadge">0</span>)</button>
       <button id="tabBtnUsers" class="tab-btn" onclick="switchAdminTab('users',this)">Utilisateurs &amp; Permissions (<span id="admUsersBadge">0</span>)</button>
@@ -312,6 +313,54 @@
     </div>
 
     <div id="admTab-orders"><div id="admOrdersGrid" class="orders-grid"></div></div>
+
+    <!-- NOUVEL ONGLET : FLOTTE LIVREURS GPS EN DIRECT & DISPATCH INTELLIGENT -->
+    <div id="admTab-fleet" style="display:none;">
+      <div class="panel" style="margin-bottom:16px;">
+        <h3>
+          <span>Carte GPS de vos livreurs &amp; commandes en direct</span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-soft btn-sm" onclick="refreshAdminFleet(true)">Actualiser</button>
+            <button type="button" class="btn btn-ink btn-sm" onclick="fitAdminFleetMap()">Recentrer tout</button>
+          </div>
+        </h3>
+        <div id="adminFleetMap" class="map-box" style="height:370px;margin-bottom:10px;"></div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;font-weight:600;color:var(--muted);">
+          <span style="color:#111317;">● Restaurant</span>
+          <span style="color:#15803d;">● Livreur en ligne (avec distance au resto)</span>
+          <span style="color:#1d4ed8;">● Arrêts en tournée</span>
+          <span style="color:#d97706;">● Commandes en attente d’attribution</span>
+        </div>
+      </div>
+
+      <div class="community-grid" style="margin-top:0;">
+        <div>
+          <div class="panel" style="margin-bottom:16px;">
+            <h3><span>Livreurs classés du plus proche au resto</span><span id="admFleetOnlineCount" style="font-size:12px;color:var(--brand-dark);font-weight:700;"></span></h3>
+            <div id="admFleetDriversList"></div>
+          </div>
+          <div class="panel">
+            <h3>Ajouter un compte livreur</h3>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <div><label style="margin-top:0;">Prénom / Nom</label><input id="ndName" type="text" placeholder="Ex : Mehdi" /></div>
+              <div><label style="margin-top:0;">Téléphone</label><input id="ndPhone" type="tel" placeholder="06..." /></div>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <div><label>Identifiant de connexion</label><input id="ndUser" type="text" placeholder="Ex : Livreur2" /></div>
+              <div><label>Mot de passe</label><input id="ndPass" type="password" placeholder="4 caractères min." /></div>
+            </div>
+            <button type="button" class="btn btn-brand btn-sm" style="margin-top:10px;" onclick="adminCreateDriver()">Créer ce livreur</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h3><span>Commandes à attribuer &amp; lots optimisés (Algo)</span><span id="admFleetUnassignedCount" style="font-size:12px;color:var(--amber);font-weight:700;"></span></h3>
+          <div id="admFleetBatchesList" style="margin-bottom:14px;"></div>
+          <h4 style="font-size:13px;color:var(--muted);margin-bottom:8px;">Commandes individuelles non attribuées</h4>
+          <div id="admFleetUnassignedList"></div>
+        </div>
+      </div>
+    </div>
 
     <!-- NOUVEL ONGLET V2 : STATISTIQUES AVANCÉES & EXPORT COMPTABILITÉ -->
     <div id="admTab-analytics" style="display:none;">
@@ -626,15 +675,56 @@
     </div>
   </div>
 
-  <!-- ==================== VUE 4 : ESPACE LIVREUR ==================== -->
+  <!-- ==================== VUE 4 : ESPACE LIVREUR (MULTI-COMMANDES + ITINÉRAIRE OPTIMISÉ) ==================== -->
   <div id="viewDriver" class="role-shell" style="display:none;">
     <div id="drvListSection">
+      <!-- Présence GPS Flotte en direct -->
+      <div class="panel" style="margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div>
+          <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;">GPS Flotte en direct</div>
+          <div id="drvFleetPresenceText" style="font-size:14px;font-weight:700;margin-top:2px;">Partage GPS inactif — activez-le pour être visible par le restaurant</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="drvFleetGpsBtn" type="button" class="btn btn-brand btn-sm" onclick="driverToggleFleetGps()">Activer mon GPS</button>
+          <button id="drvFleetSimBtn" type="button" class="btn btn-soft btn-sm" onclick="driverToggleFleetSimGps()">Simuler GPS (Test PC)</button>
+        </div>
+      </div>
+
+      <!-- Tournée Optimisée Multi-Commandes (affichée dès qu'au moins 1 commande est sur le livreur) -->
+      <div id="drvTourPanel" class="panel" style="display:none;margin-bottom:16px;border:2px solid var(--brand-dark);">
+        <h3>
+          <span id="drvTourTitle">Ma tournée optimisée</span>
+          <span id="drvTourSummaryPill" class="pill pill-open">0 km</span>
+        </h3>
+        <div id="drvTourSavedHint" style="font-size:12px;color:var(--brand-dark);font-weight:700;margin-bottom:10px;"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <button id="drvStartTourBtn" type="button" class="btn btn-brand btn-sm" onclick="driverStartFullTour()">Démarrer toute la tournée &amp; notifier clients</button>
+          <a id="drvMultiGmapsBtn" href="#" target="_blank" class="btn btn-ink btn-sm">Itinéraire complet (Google Maps)</a>
+          <a id="drvNextWazeBtn" href="#" target="_blank" class="btn btn-blue btn-sm">Waze → Étape 1</a>
+        </div>
+        <div id="driverTourMap" class="map-box" style="height:280px;margin-bottom:12px;"></div>
+        <div id="drvTourStopsList"></div>
+      </div>
+
+      <!-- Prise de commandes multi-commandes + Lot intelligent le plus proche -->
       <div class="panel" style="margin-bottom:16px;">
-        <h3>Scanner un ticket cuisine</h3>
-        <button class="btn btn-ink" onclick="driverToggleCamera('ticket')">Ouvrir la caméra</button>
+        <h3>
+          <span>Commandes disponibles au restaurant</span>
+          <button type="button" class="btn btn-soft btn-sm" onclick="loadDriverOrders()">Actualiser</button>
+        </h3>
+        <div id="drvSuggestedBatchBox" style="margin-bottom:12px;"></div>
+        <div id="drvOrdersList"></div>
+        <div id="drvBatchActionBar" style="display:none;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <strong id="drvSelectedCountLabel" style="font-size:13px;">0 commande sélectionnée</strong>
+          <button type="button" class="btn btn-brand" onclick="driverTakeSelectedBatch()">Prendre la sélection &amp; calculer mon itinéraire</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3>Scanner un ticket cuisine (QR)</h3>
+        <button class="btn btn-ink btn-sm" onclick="driverToggleCamera('ticket')">Ouvrir la caméra</button>
         <div id="drvQrTicket" style="margin-top:10px;"></div>
       </div>
-      <div class="panel"><h3>Courses livraison disponibles</h3><div id="drvOrdersList"></div></div>
     </div>
     <div id="drvActiveSection" style="display:none;">
       <button class="btn btn-soft" style="margin-bottom:14px;" onclick="driverBackToList()">← Toutes les courses</button>
@@ -1013,6 +1103,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=24"></script>
+  <script src="/app.js?v=25"></script>
 </body>
 </html>

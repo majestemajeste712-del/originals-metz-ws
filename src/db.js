@@ -119,6 +119,10 @@ async function init() {
       password_hash TEXT NOT NULL,
       permissions_json TEXT,
       loyalty_points INTEGER DEFAULT 0,
+      driver_lat DOUBLE PRECISION,
+      driver_lng DOUBLE PRECISION,
+      driver_loc_at TEXT,
+      driver_online INTEGER DEFAULT 0,
       created_at TEXT NOT NULL
     );
 
@@ -178,6 +182,8 @@ async function init() {
       is_late INTEGER DEFAULT 0,
       printed INTEGER DEFAULT 0,
       printed_at TEXT,
+      driver_id TEXT,
+      route_stop_index INTEGER DEFAULT 0,
       driver_json TEXT,
       created_at TEXT NOT NULL,
       delivered_at TEXT
@@ -271,6 +277,10 @@ async function init() {
   if (db.mode === 'postgres') {
     await db.exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS permissions_json TEXT;');
     await db.exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS loyalty_points INTEGER DEFAULT 0;');
+    await db.exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS driver_lat DOUBLE PRECISION;');
+    await db.exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS driver_lng DOUBLE PRECISION;');
+    await db.exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS driver_loc_at TEXT;');
+    await db.exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS driver_online INTEGER DEFAULT 0;');
     await db.exec("ALTER TABLE orders ADD COLUMN IF NOT EXISTS fulfillment_type TEXT DEFAULT 'delivery';");
     await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_zone_name TEXT;');
     await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS promo_code TEXT;');
@@ -279,6 +289,8 @@ async function init() {
     await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS loyalty_points_spent INTEGER DEFAULT 0;');
     await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS loyalty_points_earned INTEGER DEFAULT 0;');
     await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS loyalty_discount DOUBLE PRECISION DEFAULT 0;');
+    await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_id TEXT;');
+    await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS route_stop_index INTEGER DEFAULT 0;');
     const tables = [
       'store_settings', 'users', 'sessions', 'menu_items', 'orders', 'order_messages',
       'reviews', 'polls', 'poll_votes', 'admin_notifications', 'media_assets', 'promo_codes', 'loyalty_history'
@@ -290,6 +302,10 @@ async function init() {
     const userCols = await db.all('PRAGMA table_info(users)');
     if (!userCols.some(c => c.name === 'permissions_json')) await db.exec('ALTER TABLE users ADD COLUMN permissions_json TEXT;');
     if (!userCols.some(c => c.name === 'loyalty_points')) await db.exec('ALTER TABLE users ADD COLUMN loyalty_points INTEGER DEFAULT 0;');
+    if (!userCols.some(c => c.name === 'driver_lat')) await db.exec('ALTER TABLE users ADD COLUMN driver_lat DOUBLE PRECISION;');
+    if (!userCols.some(c => c.name === 'driver_lng')) await db.exec('ALTER TABLE users ADD COLUMN driver_lng DOUBLE PRECISION;');
+    if (!userCols.some(c => c.name === 'driver_loc_at')) await db.exec('ALTER TABLE users ADD COLUMN driver_loc_at TEXT;');
+    if (!userCols.some(c => c.name === 'driver_online')) await db.exec('ALTER TABLE users ADD COLUMN driver_online INTEGER DEFAULT 0;');
     const ordCols = await db.all('PRAGMA table_info(orders)');
     const addOrdCol = async (name, def) => { if (!ordCols.some(c => c.name === name)) await db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${def};`); };
     await addOrdCol('fulfillment_type', "TEXT DEFAULT 'delivery'");
@@ -300,6 +316,8 @@ async function init() {
     await addOrdCol('loyalty_points_spent', 'INTEGER DEFAULT 0');
     await addOrdCol('loyalty_points_earned', 'INTEGER DEFAULT 0');
     await addOrdCol('loyalty_discount', 'DOUBLE PRECISION DEFAULT 0');
+    await addOrdCol('driver_id', 'TEXT');
+    await addOrdCol('route_stop_index', 'INTEGER DEFAULT 0');
   }
 
   // Codes promo V2 d'exemple (éditables / supprimables par ADMINSHOP)
@@ -625,6 +643,10 @@ function mapUser(row) {
     lat: row.lat,
     lng: row.lng,
     loyaltyPoints: Number(row.loyalty_points || 0),
+    driverLat: row.driver_lat != null ? Number(row.driver_lat) : null,
+    driverLng: row.driver_lng != null ? Number(row.driver_lng) : null,
+    driverLocAt: row.driver_loc_at || null,
+    driverOnline: Boolean(row.driver_online),
     permissions: perms,
     createdAt: row.created_at
   };
@@ -1213,6 +1235,8 @@ async function mapOrder(row, includeMessages = true) {
     stripeSessionId: row.stripe_session_id, status: row.status,
     acceptedAt: row.accepted_at, dueAt: row.due_at,
     isLate: Boolean(row.is_late), printed: Boolean(row.printed), printedAt: row.printed_at,
+    driverId: row.driver_id || null,
+    routeStopIndex: Number(row.route_stop_index || 0),
     driver: JSON.parse(row.driver_json || '{}'),
     messages: msgs.map(m => ({ id: m.id, sender: m.sender, senderName: m.sender_name, text: m.text, timestamp: m.timestamp })),
     createdAt: row.created_at, deliveredAt: row.delivered_at
@@ -1418,6 +1442,8 @@ async function updateOrderFields(id, patch) {
     isLate: 'is_late',
     printed: 'printed',
     printedAt: 'printed_at',
+    driverId: 'driver_id',
+    routeStopIndex: 'route_stop_index',
     driver: 'driver_json',
     deliveredAt: 'delivered_at'
   };
@@ -1448,6 +1474,62 @@ async function addOrderMessage(orderId, { sender, senderName, text }) {
     VALUES (?, ?, ?, ?, ?, ?)
   `, [msg.id, orderId, msg.sender, msg.senderName, msg.text, msg.timestamp]);
   return msg;
+}
+
+// --- GESTION DE FLOTTE & LIVREURS MULTI-COMMANDES ---
+async function createDriverAccount({ fullName, username, phone, password }) {
+  const db = getDb();
+  const cleanUser = clip(String(username || '').replace(/\s+/g, ''), 40);
+  const cleanPhone = normalizePhone(phone || '');
+  if (!fullName || !cleanUser || !password || String(password).length < 4) {
+    throw new Error('Nom, identifiant et mot de passe (4 caractères min.) sont requis.');
+  }
+  const exists = await db.get('SELECT id FROM users WHERE LOWER(username) = LOWER(?)', [cleanUser]);
+  if (exists) throw new Error('Cet identifiant livreur existe déjà.');
+  const id = 'drv-' + uuidv4().slice(0, 8);
+  const now = new Date().toISOString();
+  await db.run(`
+    INSERT INTO users (id, username, role, full_name, phone, address, address_details, lat, lng, password_hash, driver_online, created_at)
+    VALUES (?, ?, 'driver', ?, ?, 'Original’s Metz', '', 49.1315, 6.1710, ?, 0, ?)
+  `, [id, cleanUser, clip(fullName, 80), cleanPhone, hashPassword(password), now]);
+  return mapUser(await db.get('SELECT * FROM users WHERE id = ?', [id]));
+}
+
+async function getDriversFleet() {
+  const rows = await getDb().all('SELECT * FROM users ORDER BY created_at ASC');
+  return rows
+    .map(mapUser)
+    .filter(u => u && !u.permissions?.isBlocked && (u.role === 'driver' || (u.permissions?.canDeliver && u.role !== 'admin')));
+}
+
+async function getUserById(userId) {
+  return mapUser(await getDb().get('SELECT * FROM users WHERE id = ?', [userId]));
+}
+
+async function updateDriverPresence(userId, { lat, lng, online = true }) {
+  const nowIso = new Date().toISOString();
+  const hasCoords = lat != null && lng != null && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng));
+  if (hasCoords) {
+    await getDb().run(
+      'UPDATE users SET driver_lat = ?, driver_lng = ?, driver_loc_at = ?, driver_online = ? WHERE id = ?',
+      [Number(lat), Number(lng), nowIso, online ? 1 : 0, userId]
+    );
+  } else {
+    await getDb().run('UPDATE users SET driver_online = ? WHERE id = ?', [online ? 1 : 0, userId]);
+  }
+  return getUserById(userId);
+}
+
+async function getDriverCarriedOrders(driverId) {
+  const rows = await getDb().all(`
+    SELECT * FROM orders
+    WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY')
+      AND COALESCE(fulfillment_type, 'delivery') = 'delivery'
+      AND status IN ('PREPARING', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY')
+      AND driver_id = ?
+    ORDER BY route_stop_index ASC, created_at ASC
+  `, [driverId]);
+  return Promise.all(rows.map(r => mapOrder(r, false)));
 }
 
 async function getOrderById(id) { return mapOrder(await getDb().get('SELECT * FROM orders WHERE id = ?', [id])); }
@@ -1580,6 +1662,7 @@ module.exports = {
   getPromoCodes, validatePromoCode, upsertPromoCode, togglePromoCode, deletePromoCode,
   getUserLoyalty, adjustUserLoyaltyPoints, quoteOrder,
   createOrder, markOrderPaidAtomic, acceptOrderAtomic, rejectOrderAtomic, updateOrderFields, addOrderMessage,
+  createDriverAccount, getDriversFleet, getUserById, updateDriverPresence, getDriverCarriedOrders,
   getOrderById, getOrderByTicketToken, getOrderByClientToken, getOrderByStripeSession,
   getUserOrders, getRecentPaidOrders, getActiveKitchenAndScheduledOrders, getDriverActiveOrders,
   getTodayStats, getOrdersForExport, getAdvancedAnalytics

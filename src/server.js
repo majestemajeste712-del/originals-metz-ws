@@ -9,6 +9,7 @@ const printer = require('./printer');
 const security = require('./security');
 const notifier = require('./notifier');
 const v2Catalog = require('./v2Catalog');
+const dispatchEngine = require('./dispatchEngine');
 
 const app = express();
 const DEFAULT_PORT = Number(process.env.PORT) || 3200;
@@ -198,10 +199,156 @@ async function dispatchOrderToKitchen(order, baseUrl) {
   });
   if (fresh.status === 'PREPARING' && fresh.fulfillmentType !== 'pickup') {
     realtime.emit('driver', 'order_new', { order: fresh });
+    emitFleetSnapshot().catch(() => {});
   }
   realtime.emit(`order:${fresh.id}`, 'order_updated', { order: enriched });
   notifier.notifyNewOrder(fresh, store, baseUrl).catch(() => {});
   return { order: enriched, printResult };
+}
+
+async function computeFleetSnapshot() {
+  const [store, drivers, activeDeliveryOrders] = await Promise.all([
+    db.getStore(),
+    db.getDriversFleet(),
+    db.getDriverActiveOrders()
+  ]);
+  return dispatchEngine.buildFleetOverview(store, drivers, activeDeliveryOrders);
+}
+
+async function emitFleetSnapshot({ notifyDrivers = true } = {}) {
+  const fleet = await computeFleetSnapshot();
+  realtime.emit('admin', 'fleet_updated', { fleet });
+  if (notifyDrivers) {
+    realtime.emit('driver', 'fleet_updated', {
+      unassignedCount: fleet.unassignedOrders.length,
+      recommendedDriverId: fleet.recommendedDriverId
+    });
+  }
+  return fleet;
+}
+
+async function reindexDriverRouteStops(driverId) {
+  if (!driverId) return;
+  const [store, drv, carried] = await Promise.all([
+    db.getStore(),
+    db.getUserById(driverId),
+    db.getDriverCarriedOrders(driverId)
+  ]);
+  if (!carried.length) return;
+  const origin = (drv && drv.driverLat != null && drv.driverLng != null)
+    ? { lat: drv.driverLat, lng: drv.driverLng }
+    : { lat: Number(store.lat) || 49.1315, lng: Number(store.lng) || 6.1710 };
+  const route = dispatchEngine.optimizeDriverRoute(origin, carried);
+  for (const st of route.stops) {
+    await db.updateOrderFields(st.orderId, { routeStopIndex: st.stopIndex });
+  }
+}
+
+async function computeDriverState(driverUser) {
+  const [store, freshUser, allDelivery] = await Promise.all([
+    db.getStore(),
+    db.getUserById(driverUser.id),
+    db.getDriverActiveOrders()
+  ]);
+  const drv = freshUser || driverUser;
+  const resto = { name: store.restaurantName, address: store.address, lat: Number(store.lat) || 49.1315, lng: Number(store.lng) || 6.1710 };
+  const carriedOrders = allDelivery.filter(o => o.driverId === drv.id || (o.driver?.id && o.driver.id === drv.id));
+  const availableOrders = allDelivery.filter(o => !o.driverId && !(o.driver?.id));
+  const origin = (drv.driverLat != null && drv.driverLng != null)
+    ? { lat: drv.driverLat, lng: drv.driverLng }
+    : resto;
+  const route = dispatchEngine.optimizeDriverRoute(origin, carriedOrders);
+  const suggestedBatches = dispatchEngine.suggestOptimalBatches(resto, availableOrders, 4);
+  const distToResto = (drv.driverLat != null && drv.driverLng != null)
+    ? Number(dispatchEngine.roadKm(drv.driverLat, drv.driverLng, resto.lat, resto.lng).toFixed(2))
+    : null;
+  return {
+    restaurant: resto,
+    driver: {
+      id: drv.id, fullName: drv.fullName, phone: drv.phone,
+      driverLat: drv.driverLat, driverLng: drv.driverLng,
+      driverLocAt: drv.driverLocAt, driverOnline: drv.driverOnline,
+      distanceToRestoKm: distToResto
+    },
+    carriedOrders,
+    route,
+    availableOrders,
+    suggestedBatches
+  };
+}
+
+async function assignOrdersToDriverInternal(driverUser, orderIds, baseUrl, { startNow = false } = {}) {
+  const store = await db.getStore();
+  const ids = [...new Set((Array.isArray(orderIds) ? orderIds : []).map(String).filter(Boolean))].slice(0, 12);
+  if (!ids.length) throw new Error('Sélectionnez au moins une commande.');
+
+  const nowIso = new Date().toISOString();
+  const locObj = (driverUser.driverLat != null && driverUser.driverLng != null)
+    ? { lat: driverUser.driverLat, lng: driverUser.driverLng, updatedAt: driverUser.driverLocAt || nowIso }
+    : null;
+
+  const updatedOrders = [];
+  for (const oid of ids) {
+    const ord = await db.getOrderById(oid);
+    if (!ord) continue;
+    if (!['PAID', 'CASH_ON_DELIVERY'].includes(ord.paymentStatus)) continue;
+    if (ord.fulfillmentType === 'pickup') continue;
+    if (!['PREPARING', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY'].includes(ord.status)) continue;
+
+    const nextDriver = {
+      ...(ord.driver || {}),
+      id: driverUser.id,
+      name: driverUser.fullName || driverUser.username || 'Livreur WS',
+      phone: driverUser.phone || store.phone,
+      assignedAt: ord.driver?.assignedAt || nowIso,
+      startedAt: startNow ? (ord.driver?.startedAt || nowIso) : (ord.driver?.startedAt || null),
+      location: locObj || ord.driver?.location || null
+    };
+    const nextStatus = startNow ? 'OUT_FOR_DELIVERY' : ord.status;
+    await db.updateOrderFields(ord.id, {
+      driverId: driverUser.id,
+      status: nextStatus,
+      isLate: startNow ? false : ord.isLate,
+      driver: nextDriver
+    });
+
+    if (startNow && ord.status !== 'OUT_FOR_DELIVERY') {
+      const msg = await db.addOrderMessage(ord.id, {
+        sender: 'driver', senderName: nextDriver.name,
+        text: `Bonjour ${ord.customerName}, j’ai récupéré votre commande ${ord.orderNumber}, je suis en route !`
+      });
+      const fresh = await db.getOrderById(ord.id);
+      const enriched = await enrichOrderWithQr(fresh, baseUrl);
+      realtime.emit(`order:${ord.id}`, 'driver_on_the_way', { order: enriched });
+      realtime.emit(`order:${ord.id}`, 'chat_message', { orderId: ord.id, message: msg });
+      realtime.emit(`order:${ord.id}`, 'order_updated', { order: enriched });
+    } else {
+      const fresh = await db.getOrderById(ord.id);
+      const enriched = await enrichOrderWithQr(fresh, baseUrl);
+      realtime.emit(`order:${ord.id}`, 'order_updated', { order: enriched });
+    }
+    updatedOrders.push(await db.getOrderById(ord.id));
+  }
+
+  if (!updatedOrders.length) throw new Error('Aucune commande éligible à attribuer.');
+
+  // Recalcule et sauvegarde l'ordre optimal des arrêts (route_stop_index) pour toutes les commandes portées par ce livreur
+  const carried = await db.getDriverCarriedOrders(driverUser.id);
+  const origin = (driverUser.driverLat != null && driverUser.driverLng != null)
+    ? { lat: driverUser.driverLat, lng: driverUser.driverLng }
+    : { lat: Number(store.lat) || 49.1315, lng: Number(store.lng) || 6.1710 };
+  const route = dispatchEngine.optimizeDriverRoute(origin, carried);
+  for (const st of route.stops) {
+    await db.updateOrderFields(st.orderId, { routeStopIndex: st.stopIndex });
+  }
+
+  for (const ord of updatedOrders) {
+    const fresh = await db.getOrderById(ord.id);
+    realtime.emit('admin', 'order_updated', { order: fresh });
+    realtime.emit('driver', 'order_updated', { order: fresh });
+  }
+  const fleet = await emitFleetSnapshot();
+  return { route, carriedOrders: await db.getDriverCarriedOrders(driverUser.id), fleet };
 }
 
 // --- TEMPS RÉEL (SSE AUTHENTIFIÉ) ---
@@ -698,9 +845,76 @@ app.post('/api/orders/:id/messages', requireAuth, requirePerm('canChat'), async 
   res.status(201).json({ message: msg });
 });
 
-// --- ESPACE LIVREUR ---
+// --- ESPACE LIVREUR (MULTI-COMMANDES + ITINÉRAIRE OPTIMISÉ + PRÉSENCE GPS FLOTTE) ---
 app.get('/api/driver/orders', requireRole('driver', 'admin'), async (req, res) => {
   res.json({ orders: await db.getDriverActiveOrders() });
+});
+
+app.get('/api/driver/fleet-state', requireRole('driver', 'admin'), async (req, res) => {
+  try {
+    res.json(await computeDriverState(req.user));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Ping GPS temps réel du livreur : met à jour sa position pour l'Admin + TOUTES les commandes portées sur lui
+app.post('/api/driver/presence', requireRole('driver', 'admin'), async (req, res) => {
+  try {
+    const lat = req.body.lat != null ? Number(req.body.lat) : null;
+    const lng = req.body.lng != null ? Number(req.body.lng) : null;
+    const online = req.body.online !== false;
+    const updatedDriver = await db.updateDriverPresence(req.user.id, { lat, lng, online });
+
+    if (lat != null && lng != null && Number.isFinite(lat) && Number.isFinite(lng)) {
+      const loc = { lat, lng, updatedAt: new Date().toISOString() };
+      const carried = await db.getDriverCarriedOrders(req.user.id);
+      for (const ord of carried) {
+        const nextDrv = { ...(ord.driver || {}), id: req.user.id, name: req.user.fullName, phone: req.user.phone || ord.restaurantPhone, location: loc };
+        await db.updateOrderFields(ord.id, { driver: nextDrv });
+        realtime.emit(`order:${ord.id}`, 'driver_location', { orderId: ord.id, location: loc });
+      }
+    }
+    await emitFleetSnapshot({ notifyDrivers: false });
+    res.json(await computeDriverState(updatedDriver || req.user));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Le livreur prend 1 ou plusieurs commandes (sélection manuelle ou lot optimal le plus proche calculé par l'algo)
+app.post('/api/driver/take-batch', requireRole('driver', 'admin'), async (req, res) => {
+  try {
+    const baseUrl = await getBaseUrl(req);
+    let orderIds = Array.isArray(req.body.orderIds) ? req.body.orderIds : [];
+    if (req.body.autoClosest) {
+      const state = await computeDriverState(req.user);
+      const bestBatch = state.suggestedBatches?.[0];
+      if (!bestBatch || !bestBatch.orderIds.length) {
+        return res.status(400).json({ error: 'Aucune commande disponible à regrouper pour le moment.' });
+      }
+      orderIds = bestBatch.orderIds;
+    }
+    const freshDriver = (await db.getUserById(req.user.id)) || req.user;
+    await assignOrdersToDriverInternal(freshDriver, orderIds, baseUrl, { startNow: Boolean(req.body.startNow) });
+    res.json(await computeDriverState(freshDriver));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Démarrer toute la tournée d'un coup (toutes les commandes portées passent EN LIVRAISON + clients notifiés)
+app.post('/api/driver/start-tour', requireRole('driver', 'admin'), async (req, res) => {
+  try {
+    const baseUrl = await getBaseUrl(req);
+    const freshDriver = (await db.getUserById(req.user.id)) || req.user;
+    const carried = await db.getDriverCarriedOrders(freshDriver.id);
+    if (!carried.length) return res.status(400).json({ error: 'Prenez ou attendez au moins une commande avant de démarrer la tournée.' });
+    await assignOrdersToDriverInternal(freshDriver, carried.map(o => o.id), baseUrl, { startNow: true });
+    res.json(await computeDriverState(freshDriver));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 app.get('/api/driver/by-ticket/:ticketQrToken', requireRole('driver', 'admin'), async (req, res) => {
@@ -723,12 +937,14 @@ app.post('/api/driver/scan-ticket/:ticketQrToken', requireRole('driver', 'admin'
   const store = await db.getStore();
   const driver = {
     ...(order.driver || {}),
+    id: req.user.id,
     name: String(req.body.driverName || req.user.fullName || 'Livreur WS').trim(),
     phone: String(req.body.driverPhone || req.user.phone || store.phone).trim(),
     startedAt: order.driver?.startedAt || new Date().toISOString()
   };
 
-  await db.updateOrderFields(order.id, { status: 'OUT_FOR_DELIVERY', isLate: false, driver });
+  await db.updateOrderFields(order.id, { driverId: req.user.id, status: 'OUT_FOR_DELIVERY', isLate: false, driver });
+  await reindexDriverRouteStops(req.user.id);
   const msg = await db.addOrderMessage(order.id, {
     sender: 'driver', senderName: driver.name,
     text: `Bonjour ${order.customerName}, j’ai récupéré votre commande ${order.orderNumber}, je suis en route.`
@@ -741,6 +957,7 @@ app.post('/api/driver/scan-ticket/:ticketQrToken', requireRole('driver', 'admin'
   realtime.emit(`order:${order.id}`, 'order_updated', { order: enriched });
   realtime.emit('admin', 'order_updated', { order: fresh });
   realtime.emit('driver', 'order_updated', { order: fresh });
+  await emitFleetSnapshot();
   res.json({ order: enriched });
 });
 
@@ -749,16 +966,27 @@ app.post('/api/driver/location/:ticketQrToken', requireRole('driver', 'admin'), 
   if (!order) return res.status(404).json({ error: 'Commande introuvable.' });
   const lat = Number(req.body.lat), lng = Number(req.body.lng);
   if (Number.isNaN(lat) || Number.isNaN(lng)) return res.status(400).json({ error: 'GPS invalide.' });
-  const driver = { ...(order.driver || {}), location: { lat, lng, updatedAt: new Date().toISOString() } };
-  await db.updateOrderFields(order.id, { driver });
-  realtime.emit(`order:${order.id}`, 'driver_location', { orderId: order.id, location: driver.location });
-  res.json({ ok: true, location: driver.location });
+  const loc = { lat, lng, updatedAt: new Date().toISOString() };
+  await db.updateDriverPresence(req.user.id, { lat, lng, online: true });
+  const driver = { ...(order.driver || {}), id: req.user.id, location: loc };
+  await db.updateOrderFields(order.id, { driverId: order.driverId || req.user.id, driver });
+  realtime.emit(`order:${order.id}`, 'driver_location', { orderId: order.id, location: loc });
+  // Propage aussi la position GPS aux autres commandes portées par ce même livreur
+  const carried = await db.getDriverCarriedOrders(req.user.id);
+  for (const other of carried) {
+    if (other.id === order.id) continue;
+    await db.updateOrderFields(other.id, { driver: { ...(other.driver || {}), location: loc } });
+    realtime.emit(`order:${other.id}`, 'driver_location', { orderId: other.id, location: loc });
+  }
+  await emitFleetSnapshot({ notifyDrivers: false });
+  res.json({ ok: true, location: loc });
 });
 
 app.post('/api/driver/complete/:clientQrToken', requireRole('driver', 'admin'), async (req, res) => {
   const order = await db.getOrderByClientToken(req.params.clientQrToken);
   if (!order) return res.status(404).json({ error: 'QR Code client invalide.' });
-  await db.updateOrderFields(order.id, { status: 'DELIVERED', isLate: false, deliveredAt: new Date().toISOString() });
+  await db.updateOrderFields(order.id, { status: 'DELIVERED', isLate: false, routeStopIndex: 0, deliveredAt: new Date().toISOString() });
+  if (order.driverId) await reindexDriverRouteStops(order.driverId);
   const msg = await db.addOrderMessage(order.id, {
     sender: 'driver', senderName: order.driver?.name || req.user.fullName,
     text: `Commande ${order.orderNumber} livrée et clôturée. Bon appétit !`
@@ -770,13 +998,14 @@ app.post('/api/driver/complete/:clientQrToken', requireRole('driver', 'admin'), 
   realtime.emit(`order:${order.id}`, 'order_updated', { order: enriched });
   realtime.emit('admin', 'order_updated', { order: fresh });
   realtime.emit('driver', 'order_updated', { order: fresh });
+  await emitFleetSnapshot();
   res.json({ order: enriched });
 });
 
 // --- ESPACE ADMINSHOP V2 ---
 app.get('/api/admin/state', requireRole('admin'), async (req, res) => {
   try {
-    const [store, menu, orders, users, polls, reviews, notifications, unreadNotifications, stats, promos, analytics] = await Promise.all([
+    const [store, menu, orders, users, polls, reviews, notifications, unreadNotifications, stats, promos, analytics, fleet] = await Promise.all([
       db.getSafeAdminStore(),
       db.getMenuWithRatings(true),
       db.getRecentPaidOrders(100),
@@ -787,11 +1016,71 @@ app.get('/api/admin/state', requireRole('admin'), async (req, res) => {
       db.getUnreadNotificationCount(),
       db.getTodayStats(),
       db.getPromoCodes(),
-      db.getAdvancedAnalytics(30)
+      db.getAdvancedAnalytics(30),
+      computeFleetSnapshot()
     ]);
-    res.json({ store, menu, orders, users, polls, reviews, notifications, unreadNotifications, stats, promos, analytics, security: security.getSecurityReport() });
+    res.json({ store, menu, orders, users, polls, reviews, notifications, unreadNotifications, stats, promos, analytics, fleet, security: security.getSecurityReport() });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Flotte & Dispatch Admin (positions GPS livreurs, commandes portées, attribution au plus proche du resto)
+app.get('/api/admin/fleet', requirePerm('canManageOrders'), async (req, res) => {
+  try {
+    res.json({ fleet: await computeFleetSnapshot() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/fleet/assign', requirePerm('canManageOrders'), async (req, res) => {
+  try {
+    const driverUser = await db.getUserById(req.body.driverId);
+    if (!driverUser) return res.status(404).json({ error: 'Livreur introuvable.' });
+    const orderIds = Array.isArray(req.body.orderIds) ? req.body.orderIds : (req.body.orderId ? [req.body.orderId] : []);
+    const result = await assignOrdersToDriverInternal(driverUser, orderIds, await getBaseUrl(req), { startNow: Boolean(req.body.startNow) });
+    realtime.emit('driver', 'driver_assigned', {
+      driverId: driverUser.id,
+      driverName: driverUser.fullName,
+      orderCount: orderIds.length
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/fleet/unassign', requirePerm('canManageOrders'), async (req, res) => {
+  try {
+    const ord = await db.getOrderById(req.body.orderId);
+    if (!ord) return res.status(404).json({ error: 'Commande introuvable.' });
+    const prevDriverId = ord.driverId;
+    await db.updateOrderFields(ord.id, {
+      driverId: null,
+      routeStopIndex: 0,
+      status: ord.status === 'OUT_FOR_DELIVERY' ? 'READY_FOR_PICKUP' : ord.status,
+      driver: {}
+    });
+    if (prevDriverId) await reindexDriverRouteStops(prevDriverId);
+    const fresh = await db.getOrderById(ord.id);
+    realtime.emit('admin', 'order_updated', { order: fresh });
+    realtime.emit('driver', 'order_updated', { order: fresh });
+    const fleet = await emitFleetSnapshot();
+    res.json({ ok: true, order: fresh, fleet });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/fleet/create-driver', requirePerm('canManageUsers'), async (req, res) => {
+  try {
+    const drv = await db.createDriverAccount(req.body);
+    const [users, fleet] = await Promise.all([db.getAllUsersWithStats(), emitFleetSnapshot()]);
+    realtime.emit('admin', 'users_updated', { users });
+    res.status(201).json({ driver: drv, users, fleet });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
   }
 });
 
@@ -970,6 +1259,7 @@ app.post('/api/admin/orders/:id/accept', requirePerm('canManageOrders'), async (
   if (fresh.status === 'PREPARING' && fresh.fulfillmentType !== 'pickup') {
     realtime.emit('driver', 'order_new', { order: fresh });
   }
+  await emitFleetSnapshot();
   res.json({ order: fresh, printResult });
 });
 
@@ -1184,6 +1474,7 @@ app.post('/api/admin/orders/:id/status', requirePerm('canManageOrders'), async (
   realtime.emit(`order:${order.id}`, 'order_updated', { order: enriched });
   realtime.emit('admin', 'order_updated', { order: updated });
   realtime.emit('driver', 'order_updated', { order: updated });
+  await emitFleetSnapshot();
   res.json({ order: updated });
 });
 
