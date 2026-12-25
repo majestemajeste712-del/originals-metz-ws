@@ -132,7 +132,7 @@ function securityHeadersAndShield(req, res, next) {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
-  if (req.headers['x-forwarded-proto'] === 'https' || req.secure) {
+  if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
 
@@ -175,7 +175,11 @@ function inspectCheckoutAntiCheat(req, res, next) {
   const b = req.body || {};
 
   // Si un tricheur tente d'envoyer un faux statut payé, un faux rôle, un total à 0 ou une quantité <= 0
-  if (b.paymentStatus !== undefined || b.status !== undefined || b.role !== undefined || b.total !== undefined || b.subtotal !== undefined || b.deliveryFee !== undefined) {
+  if (
+    b.paymentStatus !== undefined || b.status !== undefined || b.role !== undefined ||
+    b.total !== undefined || b.subtotal !== undefined || b.deliveryFee !== undefined ||
+    b.promoDiscount !== undefined || b.loyaltyDiscount !== undefined || b.loyaltyPointsEarned !== undefined
+  ) {
     addStrike(ip, 'Tentative de falsification de prix/statut au checkout');
     return res.status(403).json({ error: '🛡️ Anti-Cheat : modification de prix ou de statut détectée et bloquée.' });
   }
