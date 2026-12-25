@@ -1016,7 +1016,7 @@ app.get('/api/admin/state', requireRole('admin'), async (req, res) => {
       db.getUnreadNotificationCount(),
       db.getTodayStats(),
       db.getPromoCodes(),
-      db.getAdvancedAnalytics(30),
+      db.getAdvancedAnalytics('service'),
       computeFleetSnapshot()
     ]);
     res.json({ store, menu, orders, users, polls, reviews, notifications, unreadNotifications, stats, promos, analytics, fleet, security: security.getSecurityReport() });
@@ -1109,16 +1109,115 @@ app.post('/api/admin/users/:id/loyalty', requirePerm('canManageUsers'), async (r
   } catch (err) { res.status(400).json({ error: err.message }); }
 });
 
-// Statistiques avancées & Export Comptabilité CSV (Excel FR)
+// Statistiques avancées, Clôture de Service (Ticket Z) & Export Comptabilité CSV (Excel FR)
 app.get('/api/admin/analytics', requireRole('admin'), async (req, res) => {
-  res.json(await db.getAdvancedAnalytics(req.query.days ?? 30));
+  res.json(await db.getAdvancedAnalytics(req.query.days ?? 'service'));
+});
+
+app.post('/api/admin/service/start-new', requirePerm('canManageOrders'), async (req, res) => {
+  try {
+    const shift = await db.startNewServiceShift();
+    const [stats, analytics, store] = await Promise.all([
+      db.getTodayStats(),
+      db.getAdvancedAnalytics('service'),
+      db.getSafeAdminStore()
+    ]);
+    realtime.emit('admin', 'store_updated', { store });
+    res.json({ ok: true, ...shift, stats, analytics, store });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/admin/service/ticket-z', requireRole('admin'), async (req, res) => {
+  const period = req.query.days || 'service';
+  const [store, a] = await Promise.all([db.getStore(), db.getAdvancedAnalytics(period)]);
+  const autoprint = req.query.autoprint === '1';
+  const driversHtml = (a.driverBreakdown || []).length
+    ? a.driverBreakdown.map(d => `
+        <tr>
+          <td>${escapeHtml(d.driverName)} (${d.deliveriesCount} cmd)</td>
+          <td class="r">${d.cashToHandIn.toFixed(2)} €</td>
+        </tr>`).join('')
+    : '<tr><td colspan="2" style="color:#555;">Aucune course livreur sur cette période.</td></tr>';
+
+  res.send(`<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8" /><title>Ticket Z — ${escapeHtml(store.restaurantName)}</title>
+  <style>
+    * { box-sizing:border-box; margin:0; padding:0; }
+    body { font-family:'Courier New',Courier,monospace; background:#e5e7eb; padding:18px; display:flex; justify-content:center; }
+    .ticket { width:80mm; background:#fff; color:#000; padding:14px; box-shadow:0 6px 24px rgba(0,0,0,0.16); }
+    .head { text-align:center; border-bottom:2px solid #000; padding-bottom:10px; margin-bottom:10px; }
+    .ws { font-size:32px; font-weight:900; letter-spacing:6px; background:#000; color:#fff; display:inline-block; padding:3px 16px; border-radius:4px; }
+    .sec { border-top:1px dashed #000; padding:8px 0; margin-top:6px; font-size:12px; }
+    .sec-title { font-weight:900; text-transform:uppercase; margin-bottom:5px; font-size:11.5px; }
+    .row { display:flex; justify-content:space-between; margin:3px 0; }
+    .row.big { font-size:15px; font-weight:900; border-top:2px solid #000; padding-top:6px; margin-top:6px; }
+    table { width:100%; border-collapse:collapse; font-size:11.5px; }
+    td { padding:3px 0; }
+    .r { text-align:right; font-weight:700; }
+    .no-print { text-align:center; margin-top:14px; }
+    .btn { background:#000; color:#fff; border:none; padding:9px 16px; border-radius:6px; cursor:pointer; font-family:sans-serif; font-weight:700; }
+    @media print { body { background:#fff; padding:0; } .ticket { box-shadow:none; width:100%; } .no-print { display:none; } }
+  </style></head><body><div class="ticket">
+    <div class="head">
+      <div class="ws">WS</div>
+      <div style="font-weight:900;margin-top:6px;">TICKET Z — CLÔTURE CAISSE</div>
+      <div style="font-size:11px;margin-top:2px;">${escapeHtml(store.restaurantName)}</div>
+      <div style="font-size:10.5px;">${escapeHtml(a.periodLabel)}</div>
+      <div style="font-size:10px;margin-top:3px;">Édité le ${escapeHtml(new Date().toLocaleString('fr-FR'))}</div>
+      ${a.period === 'service' ? `<div style="font-size:10px;">Début service : ${escapeHtml(new Date(a.serviceStartedAt).toLocaleString('fr-FR'))}</div>` : ''}
+    </div>
+
+    <div class="sec" style="border-top:none;padding-top:0;">
+      <div class="sec-title">Chiffre d’affaires</div>
+      <div class="row"><span>Commandes validées</span><strong>${a.ordersCount}</strong></div>
+      <div class="row"><span>Commandes refusées</span><span>${a.cancelledCount}</span></div>
+      <div class="row"><span>Sous-total brut</span><span>${a.grossSubtotal.toFixed(2)} €</span></div>
+      <div class="row"><span>Remises (Promo+Fidélité)</span><span>-${a.totalDiscounts.toFixed(2)} €</span></div>
+      <div class="row"><strong>NET PRODUITS (hors livr.)</strong><strong>${a.netProductRevenue.toFixed(2)} €</strong></div>
+      <div class="row"><span>Frais de livraison</span><span>+${a.totalDeliveryFees.toFixed(2)} €</span></div>
+      <div class="row big"><span>TOTAL TTC (avec livr.)</span><span>${a.totalRevenue.toFixed(2)} €</span></div>
+    </div>
+
+    <div class="sec">
+      <div class="sec-title">Estimation TVA (10%)</div>
+      <div class="row"><span>Total HT</span><span>${a.revenueHT10.toFixed(2)} €</span></div>
+      <div class="row"><span>TVA collectée (10%)</span><span>${a.vat10Amount.toFixed(2)} €</span></div>
+    </div>
+
+    <div class="sec">
+      <div class="sec-title">Encaissements</div>
+      <div class="row"><span>Espèces (${a.cashCount})</span><strong>${a.cashRevenue.toFixed(2)} €</strong></div>
+      <div class="row"><span>CB / Apple Pay / SumUp (${a.onlineCount})</span><strong>${a.onlineRevenue.toFixed(2)} €</strong></div>
+      <div class="row"><span>Virements RIB (${a.ribCount})</span><strong>${a.ribRevenue.toFixed(2)} €</strong></div>
+    </div>
+
+    <div class="sec">
+      <div class="sec-title">Canaux</div>
+      <div class="row"><span>Livraison (${a.deliveryCount})</span><span>${a.deliveryRevenue.toFixed(2)} €</span></div>
+      <div class="row"><span>Click &amp; Collect (${a.pickupCount})</span><span>${a.pickupRevenue.toFixed(2)} €</span></div>
+      <div class="row"><span>Panier moy. (avec livr.)</span><span>${a.avgBasket.toFixed(2)} €</span></div>
+      <div class="row"><span>Panier moy. (hors livr.)</span><span>${a.avgBasketWithoutDelivery.toFixed(2)} €</span></div>
+    </div>
+
+    <div class="sec">
+      <div class="sec-title">Espèces livreurs à remettre</div>
+      <table><tbody>${driversHtml}</tbody></table>
+    </div>
+
+    <div class="sec" style="text-align:center;font-size:11px;">
+      <strong>Économie vs Uber Eats (30%)</strong><br/>+${a.uberEatsSaved30.toFixed(2)} € conservés en direct
+    </div>
+
+    <div class="no-print"><button class="btn" onclick="window.print()">Imprimer / PDF Ticket Z</button></div>
+  </div>${autoprint ? '<script>window.onload=()=>setTimeout(()=>window.print(),300);</script>' : ''}</body></html>`);
 });
 
 app.get('/api/admin/export/orders.csv', requireRole('admin'), async (req, res) => {
-  const days = req.query.days ?? 30;
+  const days = req.query.days ?? 'service';
   const orders = await db.getOrdersForExport(days);
   const csvEsc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const header = ['Date', 'N° Commande', 'Client', 'Téléphone', 'Type', 'Zone / Adresse', 'Articles', 'Paiement', 'Statut', 'Sous-total (€)', 'Remise Promo (€)', 'Remise Fidélité (€)', 'Livraison (€)', 'Total TTC (€)'].join(';');
+  const header = ['Date', 'N° Commande', 'Client', 'Téléphone', 'Type', 'Zone / Adresse', 'Livreur', 'Articles', 'Paiement', 'Statut', 'Sous-total (€)', 'Remise Promo (€)', 'Remise Fidélité (€)', 'Net Produits hors livr. (€)', 'Livraison (€)', 'Total TTC (€)'].join(';');
   const lines = orders.map(o => [
     new Date(o.createdAt).toLocaleString('fr-FR'),
     o.orderNumber,
@@ -1126,19 +1225,21 @@ app.get('/api/admin/export/orders.csv', requireRole('admin'), async (req, res) =
     o.customerPhone,
     o.fulfillmentType === 'pickup' ? 'Click & Collect' : 'Livraison',
     o.fulfillmentType === 'pickup' ? 'Sur place' : (o.deliveryZoneName || o.address),
+    o.driver?.name || '',
     (o.items || []).map(i => `${i.qty}x ${i.name}`).join(' + '),
     o.paymentMethod,
     o.status,
     o.subtotal.toFixed(2).replace('.', ','),
     (o.promoDiscount || 0).toFixed(2).replace('.', ','),
     (o.loyaltyDiscount || 0).toFixed(2).replace('.', ','),
+    Math.max(0, o.total - o.deliveryFee).toFixed(2).replace('.', ','),
     o.deliveryFee.toFixed(2).replace('.', ','),
     o.total.toFixed(2).replace('.', ',')
   ].map(csvEsc).join(';'));
 
   const bom = '\uFEFF';
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="originals-compta-${days}j.csv"`);
+  res.setHeader('Content-Disposition', `attachment; filename="originals-compta-${days}.csv"`);
   res.send(bom + [header, ...lines].join('\r\n'));
 });
 
@@ -1472,7 +1573,7 @@ app.post('/api/admin/orders/:id/status', requirePerm('canManageOrders'), async (
   });
   const enriched = await enrichOrderWithQr(updated, await getBaseUrl(req));
   realtime.emit(`order:${order.id}`, 'order_updated', { order: enriched });
-  realtime.emit('admin', 'order_updated', { order: updated });
+  realtime.emit('admin', 'order_updated', { order: updated, stats: await db.getTodayStats() });
   realtime.emit('driver', 'order_updated', { order: updated });
   await emitFleetSnapshot();
   res.json({ order: updated });

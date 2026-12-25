@@ -681,7 +681,12 @@ function renderNavbar() {
       <button class="btn btn-danger-soft btn-sm" onclick="doLogout()">${SVG.logout} Déconnexion</button>
     `;
   } else {
-    sub.textContent = `Livraison ${euro(store?.deliveryFee ?? 5)} • Aucun minimum`;
+    const feeTxt = store?.deliveryPricingMode === 'per_km'
+      ? (Number(store.deliveryPricePerKm || 0) === 0 && Number(store.deliveryBaseFee || 0) === 0
+          ? 'Livraison offerte'
+          : `Livraison ${euro(store.deliveryPricePerKm || 0)}/km`)
+      : (Number(store?.deliveryFee ?? 0) === 0 ? 'Livraison offerte' : `Livraison ${euro(store.deliveryFee)}`);
+    sub.textContent = `${feeTxt} • Aucun minimum`;
     nav.innerHTML = `
       ${!standalone ? `<button class="btn btn-soft btn-sm" onclick="openInstallModal()">${SVG.download} App</button>` : ''}
       ${user ? `<button class="btn btn-soft btn-sm" onclick="openMyOrders()">${SVG.bag} Commandes (${myOrders.length})</button>` : ''}
@@ -1811,9 +1816,32 @@ async function loadAdminState() {
 
 function renderAdminStats(st) {
   if (!st) return;
-  document.getElementById('statTodayCount').textContent = st.todayCount;
-  document.getElementById('statTodayRev').textContent = euro(st.todayRevenue);
-  document.getElementById('statAvg').textContent = euro(st.avgBasket);
+  const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+  const withDeliv = st.serviceTotalWithDelivery ?? st.todayRevenue ?? 0;
+  const withoutDeliv = st.serviceTotalWithoutDelivery ?? Math.max(0, withDeliv - (st.serviceDeliveryFees || 0));
+  const delivFees = st.serviceDeliveryFees ?? 0;
+  const count = st.serviceOrdersCount ?? st.todayCount ?? 0;
+  const avgWith = st.serviceAvgWithDelivery ?? st.avgBasket ?? 0;
+  const avgWithout = st.serviceAvgWithoutDelivery ?? 0;
+  const cashRev = st.serviceCashRevenue ?? 0;
+  const onlineRev = (st.serviceOnlineRevenue ?? 0) + (st.serviceRibRevenue ?? 0);
+  const uberSaved = st.serviceUberSaved30 ?? Number((withoutDeliv * 0.3).toFixed(2));
+
+  setTxt('statTodayCount', count);
+  setTxt('statTodayRev', euro(withDeliv));
+  setTxt('statAvg', euro(avgWith));
+  setTxt('statServiceNoDeliv', euro(withoutDeliv));
+  setTxt('statServiceAvgNoDeliv', `Net produits • Panier ${euro(avgWithout)}`);
+  setTxt('statServiceDelivFees', euro(delivFees));
+  setTxt('statServiceDelivSplit', `${st.serviceDeliveryCount ?? 0} livr. • ${st.servicePickupCount ?? 0} sur place`);
+  setTxt('statServicePaySplit', `${euro(cashRev)} / ${euro(onlineRev)}`);
+  setTxt('statServiceUberSaved', `+${euro(uberSaved)} économisés vs Uber (30%)`);
+  if (st.serviceStartedAt) {
+    const tStr = new Date(st.serviceStartedAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+    const dStr = new Date(st.serviceStartedAt).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
+    setTxt('admServiceSince', `Service depuis le ${dStr} à ${tStr}`);
+    setTxt('statServiceSinceSub', `Avec livraison • depuis ${tStr}`);
+  }
 }
 
 function switchAdminTab(name, btn) {
@@ -1822,7 +1850,8 @@ function switchAdminTab(name, btn) {
     if (el) el.style.display = t === name ? 'block' : 'none';
   });
   document.querySelectorAll('#viewAdmin .tab-btn').forEach(b => b.classList.remove('active'));
-  if (btn) btn.classList.add('active');
+  const targetBtn = btn || document.getElementById('tabBtn' + name.charAt(0).toUpperCase() + name.slice(1));
+  if (targetBtn) targetBtn.classList.add('active');
   if (name === 'fleet') { refreshAdminFleet(false); setTimeout(initOrRefreshAdminFleetMap, 70); }
   if (name === 'analytics') loadAdminAnalytics();
   if (name === 'settings') setTimeout(initOrRefreshAdminZoneMap, 70);
@@ -2063,9 +2092,21 @@ async function adminCreateDriver() {
   } catch (err) { showToast(err.message); }
 }
 
-// --- STATISTIQUES AVANCÉES & EXPORT CSV COMPTABILITÉ ---
+// --- CAISSE, SERVICE, STATISTIQUES UBER EATS MANAGER & CALCULATEURS ---
+let analyticsPeriod = 'service';
+
+function setAnalyticsPeriod(p) {
+  analyticsPeriod = String(p || 'service');
+  const inp = document.getElementById('analyticsDays');
+  if (inp) inp.value = analyticsPeriod;
+  document.querySelectorAll('#analyticsPeriodPills .period-pill').forEach(b => {
+    b.classList.toggle('active', b.dataset.p === analyticsPeriod);
+  });
+  loadAdminAnalytics();
+}
+
 async function loadAdminAnalytics() {
-  const days = document.getElementById('analyticsDays')?.value ?? '30';
+  const days = document.getElementById('analyticsDays')?.value || analyticsPeriod || 'service';
   const csvBtn = document.getElementById('exportCsvBtn');
   if (csvBtn) csvBtn.href = `/api/admin/export/orders.csv?days=${encodeURIComponent(days)}&token=${encodeURIComponent(token)}`;
   try {
@@ -2074,42 +2115,272 @@ async function loadAdminAnalytics() {
   } catch {}
 }
 
+function openTicketZ(overridePeriod = null) {
+  const p = overridePeriod || document.getElementById('analyticsDays')?.value || analyticsPeriod || 'service';
+  window.open(`/api/admin/service/ticket-z?days=${encodeURIComponent(p)}&token=${encodeURIComponent(token)}`, '_blank', 'width=440,height=780');
+}
+
+async function adminStartNewService() {
+  if (!confirm('Démarrer un nouveau service maintenant ?\n\nLes compteurs "Ce service" repartiront à 0,00 € à partir de maintenant, mais TOUT votre historique (24h, 7 jours, 30 jours, Excel) reste 100% conservé.')) return;
+  try {
+    const r = await api('/api/admin/service/start-new', { method: 'POST' });
+    if (r.store) adminStore = r.store;
+    if (r.stats) renderAdminStats(r.stats);
+    if (r.analytics) { adminAnalytics = r.analytics; analyticsPeriod = 'service'; }
+    setAnalyticsPeriod('service');
+    showToast('Nouveau service démarré — compteurs remis à 0 € (historique conservé).');
+  } catch (err) { showToast(err.message); }
+}
+
+function calcSyncFromPeriod(showMsg = false) {
+  const a = adminAnalytics;
+  if (!a) return;
+  const pEl = document.getElementById('calcProdRev');
+  const dEl = document.getElementById('calcDelivFees');
+  if (pEl) pEl.value = Number(a.netProductRevenue || 0).toFixed(2);
+  if (dEl) dEl.value = Number(a.totalDeliveryFees || 0).toFixed(2);
+  recalcFinanceSimulator();
+  if (showMsg) showToast(`Montants chargés depuis : ${a.periodLabel}`);
+}
+
+function recalcFinanceSimulator() {
+  const prodRev = Math.max(0, Number(document.getElementById('calcProdRev')?.value) || 0);
+  const delivFees = Math.max(0, Number(document.getElementById('calcDelivFees')?.value) || 0);
+  const vatRate = Math.max(0, Number(document.getElementById('calcVatRate')?.value) || 0);
+  const foodPct = Math.max(0, Math.min(95, Number(document.getElementById('calcFoodCostPct')?.value) || 0));
+  const cardFeePct = Math.max(0, Math.min(15, Number(document.getElementById('calcCardFeePct')?.value) || 0));
+  const drvMode = document.getElementById('calcDriverMode')?.value || 'fees';
+  const drvFixedWrap = document.getElementById('calcDriverFixedWrap');
+  if (drvFixedWrap) drvFixedWrap.style.display = drvMode === 'fixed' ? 'block' : 'none';
+  const drvFixed = Math.max(0, Number(document.getElementById('calcDriverFixed')?.value) || 0);
+  const otherCosts = Math.max(0, Number(document.getElementById('calcOtherCosts')?.value) || 0);
+
+  const totalTtc = prodRev + delivFees;
+  const totalHt = vatRate > 0 ? totalTtc / (1 + vatRate / 100) : totalTtc;
+  const vatDue = totalTtc - totalHt;
+  const foodCost = prodRev * (foodPct / 100);
+  // Frais bancaires appliqués sur la part en ligne si connue, sinon estimation sur le TTC
+  const a = adminAnalytics;
+  const onlineShare = (a && a.totalRevenue > 0) ? (a.onlineRevenue / a.totalRevenue) : 0.7;
+  const cardFees = totalTtc * onlineShare * (cardFeePct / 100);
+  const driverCost = drvMode === 'fees' ? delivFees : (drvMode === 'fixed' ? drvFixed : 0);
+  const totalCharges = foodCost + cardFees + driverCost + otherCosts;
+  const netProfit = totalHt - totalCharges;
+  const marginPct = totalHt > 0 ? Math.round((netProfit / totalHt) * 100) : 0;
+  const uberComm30 = prodRev * 0.30;
+  const netIfUber = netProfit - uberComm30;
+
+  const box = document.getElementById('calcResultsGrid');
+  if (!box) return;
+  box.innerHTML = `
+    <div class="calc-box">
+      <div class="calc-lbl">CA Total TTC / HT</div>
+      <div class="calc-big-val">${euro(totalTtc)}</div>
+      <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">HT : <strong>${euro(totalHt)}</strong> • TVA (${vatRate}%) : <strong>${euro(vatDue)}</strong></div>
+    </div>
+    <div class="calc-box">
+      <div class="calc-lbl">Coûts estimés</div>
+      <div class="calc-big-val" style="color:var(--amber);">-${euro(totalCharges)}</div>
+      <div style="font-size:11px;color:var(--muted);margin-top:3px;">Matières ${euro(foodCost)} • Livr. ${euro(driverCost)} • CB ${euro(cardFees)}</div>
+    </div>
+    <div class="calc-box highlight">
+      <div class="calc-lbl">Bénéfice Net Estimé</div>
+      <div class="calc-big-val" style="color:${netProfit >= 0 ? 'var(--brand-dark)' : 'var(--danger)'};">${euro(netProfit)}</div>
+      <div style="font-size:11.5px;color:var(--brand-dark);font-weight:700;margin-top:3px;">Marge nette : ${marginPct}% du CA HT</div>
+    </div>
+    <div class="calc-box uber">
+      <div class="calc-lbl">Gain vs Uber Eats (30%)</div>
+      <div class="calc-big-val" style="color:var(--brand);">+${euro(uberComm30)}</div>
+      <div style="font-size:11px;color:rgba(255,255,255,0.78);margin-top:3px;">Sur Uber Eats il vous resterait ${euro(netIfUber)}</div>
+    </div>
+  `;
+}
+
+function recalcCashChange(quickBill = null) {
+  const dueEl = document.getElementById('chgDue');
+  const givEl = document.getElementById('chgGiven');
+  if (quickBill !== null && givEl) givEl.value = quickBill;
+  const due = Number(dueEl?.value);
+  const given = Number(givEl?.value);
+  const valEl = document.getElementById('chgReturnVal');
+  const subEl = document.getElementById('chgReturnSub');
+  if (!valEl || !subEl) return;
+  if (!Number.isFinite(due) || due <= 0 || !Number.isFinite(given) || given <= 0) {
+    valEl.textContent = '0,00 €';
+    valEl.style.color = 'var(--brand-dark)';
+    subEl.textContent = 'Saisissez le montant de la commande et le billet remis.';
+    return;
+  }
+  const diff = Number((given - due).toFixed(2));
+  if (diff < 0) {
+    valEl.textContent = `Manque ${euro(Math.abs(diff))}`;
+    valEl.style.color = 'var(--danger)';
+    subEl.textContent = `Le client a remis ${euro(given)} pour un total de ${euro(due)}.`;
+  } else if (diff === 0) {
+    valEl.textContent = 'Compte exact (0,00 €)';
+    valEl.style.color = 'var(--brand-dark)';
+    subEl.textContent = 'Rien à rendre.';
+  } else {
+    valEl.textContent = euro(diff);
+    valEl.style.color = 'var(--brand-dark)';
+    subEl.textContent = `Billet ${euro(given)} − Commande ${euro(due)} = ${euro(diff)} à rendre.`;
+  }
+}
+
 function renderAdminAnalytics() {
   const a = adminAnalytics;
   if (!a) return;
+  const curP = a.period || analyticsPeriod || 'service';
   const csvBtn = document.getElementById('exportCsvBtn');
-  if (csvBtn) csvBtn.href = `/api/admin/export/orders.csv?days=${encodeURIComponent(document.getElementById('analyticsDays')?.value ?? '30')}&token=${encodeURIComponent(token)}`;
+  if (csvBtn) csvBtn.href = `/api/admin/export/orders.csv?days=${encodeURIComponent(curP)}&token=${encodeURIComponent(token)}`;
+  document.querySelectorAll('#analyticsPeriodPills .period-pill').forEach(b => {
+    b.classList.toggle('active', b.dataset.p === curP);
+  });
+
+  const subEl = document.getElementById('analyticsPeriodSub');
+  if (subEl) {
+    subEl.textContent = curP === 'service' && a.serviceStartedAt
+      ? `${a.periodLabel} — depuis le ${new Date(a.serviceStartedAt).toLocaleString('fr-FR')}`
+      : `${a.periodLabel} — ${a.ordersCount} commande(s) validée(s)`;
+  }
 
   document.getElementById('analyticsKpis').innerHTML = `
-    <div style="background:var(--surface-2);padding:12px;border-radius:10px;"><div style="font-size:11px;color:var(--muted);font-weight:600;">CA TOTAL TTC</div><div style="font-size:21px;font-weight:800;color:var(--brand-dark);margin-top:3px;">${euro(a.totalRevenue)}</div></div>
-    <div style="background:var(--surface-2);padding:12px;border-radius:10px;"><div style="font-size:11px;color:var(--muted);font-weight:600;">COMMANDES</div><div style="font-size:21px;font-weight:800;margin-top:3px;">${a.ordersCount}</div><div style="font-size:11px;color:var(--muted);">Panier moy. ${euro(a.avgBasket)}</div></div>
-    <div style="background:var(--surface-2);padding:12px;border-radius:10px;"><div style="font-size:11px;color:var(--muted);font-weight:600;">LIVRAISON / SUR PLACE</div><div style="font-size:17px;font-weight:800;margin-top:4px;">${a.deliveryCount} / ${a.pickupCount}</div><div style="font-size:11px;color:var(--muted);">Frais livr. ${euro(a.totalDeliveryFees)}</div></div>
-    <div style="background:var(--surface-2);padding:12px;border-radius:10px;"><div style="font-size:11px;color:var(--muted);font-weight:600;">EN LIGNE / ESPÈCES</div><div style="font-size:14px;font-weight:700;margin-top:4px;">${euro(a.onlineRevenue)} / ${euro(a.cashRevenue)}</div><div style="font-size:11px;color:var(--muted);">Remises : ${euro(a.totalDiscounts)}</div></div>
+    <div class="fin-metric primary">
+      <div class="fin-m-lbl">Total encaissé (avec livraison)</div>
+      <div class="fin-big-num">${euro(a.totalRevenue)}</div>
+      <div class="fin-m-sub">${a.ordersCount} commande(s) • Panier moy. ${euro(a.avgBasket)}</div>
+    </div>
+    <div class="fin-metric green">
+      <div class="fin-m-lbl" style="color:var(--brand-dark);">Gagné hors frais de livraison</div>
+      <div class="fin-big-num" style="color:var(--brand-dark);">${euro(a.netProductRevenue)}</div>
+      <div class="fin-m-sub">Panier produits moy. ${euro(a.avgBasketWithoutDelivery)} • Brut ${euro(a.grossSubtotal)}</div>
+    </div>
+    <div class="fin-metric">
+      <div class="fin-m-lbl">Frais de livraison collectés</div>
+      <div class="fin-big-num" style="color:var(--blue);">${euro(a.totalDeliveryFees)}</div>
+      <div class="fin-m-sub">${a.deliveryCount} livraison(s) • ${a.pickupCount} Click &amp; Collect</div>
+    </div>
+    <div class="fin-metric">
+      <div class="fin-m-lbl">Économisé vs Uber Eats (30%)</div>
+      <div class="fin-big-num" style="color:var(--brand-dark);">+${euro(a.uberEatsSaved30)}</div>
+      <div class="fin-m-sub">0% de commission • TVA estimée (10%) : ${euro(a.vat10Amount)}</div>
+    </div>
   `;
 
+  const perfEl = document.getElementById('analyticsPerfStrip');
+  if (perfEl) {
+    perfEl.innerHTML = `
+      <span class="pill pill-open">Acceptation : ${a.acceptanceRate ?? 100}%</span>
+      <span class="pill pill-blue">Ponctualité : ${a.onTimeRate ?? 100}%</span>
+      <span class="pill pill-neutral">Remises offertes : -${euro(a.totalDiscounts)} (Promo ${euro(a.totalPromoDiscounts || 0)} • Fidélité ${euro(a.totalLoyaltyDiscounts || 0)})</span>
+      ${a.cancelledCount > 0 ? `<span class="pill pill-closed">${a.cancelledCount} refusée(s)</span>` : ''}
+    `;
+  }
+
+  // Ventilation Paiements & Canaux (Barres minimalistes)
+  const payEl = document.getElementById('analyticsPaymentsMeters');
+  if (payEl) {
+    const tot = Math.max(a.totalRevenue, 0.01);
+    const pct = (v) => a.totalRevenue > 0 ? Math.round((v / tot) * 100) : 0;
+    const rows = [
+      { label: `CB · Apple Pay · SumUp (${a.onlineCount})`, val: a.onlineRevenue, color: '#06c167' },
+      { label: `Espèces (${a.cashCount})`, val: a.cashRevenue, color: '#d97706' },
+      { label: `Virements RIB (${a.ribCount || 0})`, val: a.ribRevenue || 0, color: '#2563eb' }
+    ];
+    const chRows = [
+      { label: `Livraison à domicile (${a.deliveryCount})`, val: a.deliveryRevenue || 0, color: '#101318' },
+      { label: `Click & Collect sur place (${a.pickupCount})`, val: a.pickupRevenue || 0, color: '#059669' }
+    ];
+    const renderMeter = r => `
+      <div class="meter-row">
+        <div class="meter-head"><span>${r.label}</span><strong class="num">${euro(r.val)} (${pct(r.val)}%)</strong></div>
+        <div class="meter-track"><div class="meter-fill" style="width:${pct(r.val)}%;background:${r.color};"></div></div>
+      </div>`;
+    payEl.innerHTML = `
+      <div style="margin-bottom:14px;">${rows.map(renderMeter).join('')}</div>
+      <div style="border-top:1px solid var(--border);padding-top:12px;">${chRows.map(renderMeter).join('')}</div>
+    `;
+  }
+
+  // Caisse par livreur (espèces à remettre en fin de service)
+  const drvBox = document.getElementById('analyticsDriversTable');
+  const drvTotalEl = document.getElementById('analyticsDriversTotalCash');
+  const drvList = a.driverBreakdown || [];
+  const totalDrvCash = drvList.reduce((s, d) => s + (d.cashToHandIn || 0), 0);
+  if (drvTotalEl) drvTotalEl.textContent = `${euro(totalDrvCash)} espèces livreurs`;
+  if (drvBox) {
+    drvBox.innerHTML = drvList.length
+      ? `<table class="fin-table">
+          <thead><tr><th>Livreur</th><th class="r">Courses</th><th class="r">Frais livr.</th><th class="r">Espèces à rendre</th></tr></thead>
+          <tbody>
+            ${drvList.map(d => `
+              <tr>
+                <td><strong>${esc(d.driverName)}</strong><div style="font-size:11px;color:var(--muted);">Total porté : ${euro(d.totalCollected)}</div></td>
+                <td class="r">${d.deliveriesCount}</td>
+                <td class="r" style="color:var(--blue);font-weight:600;">${euro(d.deliveryFeesGenerated)}</td>
+                <td class="r" style="color:${d.cashToHandIn > 0 ? 'var(--amber)' : 'var(--muted)'};font-weight:800;">${euro(d.cashToHandIn)}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>`
+      : '<p style="color:var(--muted);font-size:13px;padding:12px 0;">Aucune course attribuée à un livreur sur cette période.</p>';
+  }
+
+  // Pré-remplit automatiquement le calculateur Marge / TVA / Bénéfice avec la période affichée
+  calcSyncFromPeriod(false);
+
+  // Graphique CA empilé (Produits vert + Livraison bleu)
   const chart = document.getElementById('analyticsChart');
   if (!a.daily?.length) {
     chart.innerHTML = '<div style="width:100%;text-align:center;color:var(--muted);font-size:13px;align-self:center;">Aucune vente sur cette période.</div>';
   } else {
     const maxRev = Math.max(...a.daily.map(d => d.revenue), 1);
     chart.innerHTML = a.daily.map(d => {
-      const h = Math.max(8, Math.round((d.revenue / maxRev) * 125));
+      const totalH = Math.max(10, Math.round((d.revenue / maxRev) * 125));
+      const feeRatio = d.revenue > 0 ? Math.min(1, (d.deliveryFees || 0) / d.revenue) : 0;
+      const feeH = Math.round(totalH * feeRatio);
+      const prodH = Math.max(4, totalH - feeH);
       return `
-        <div class="bar-col" title="${d.date} : ${euro(d.revenue)} (${d.orders} cmd)">
+        <div class="bar-col" title="${d.date} : ${euro(d.revenue)} (Produits ${euro(d.netProducts || 0)} + Livr. ${euro(d.deliveryFees || 0)} • ${d.orders} cmd)">
           <div class="bar-val">${Math.round(d.revenue)}€</div>
-          <div class="bar-fill" style="height:${h}px;"></div>
+          <div class="bar-stack" style="height:${totalH}px;">
+            ${feeH > 0 ? `<div class="bar-seg-fee" style="height:${feeH}px;"></div>` : ''}
+            <div class="bar-seg-prod" style="height:${prodH}px;"></div>
+          </div>
           <div class="bar-lbl">${d.date.slice(5)}</div>
         </div>`;
     }).join('');
   }
 
+  // Graphique Heures de pointe
+  const hChart = document.getElementById('analyticsHourlyChart');
+  if (hChart) {
+    if (!a.hourly?.length) {
+      hChart.innerHTML = '<div style="width:100%;text-align:center;color:var(--muted);font-size:13px;align-self:center;">Aucune donnée horaire sur cette période.</div>';
+    } else {
+      const maxOrd = Math.max(...a.hourly.map(h => h.orders), 1);
+      hChart.innerHTML = a.hourly.map(h => {
+        const bh = Math.max(10, Math.round((h.orders / maxOrd) * 122));
+        return `
+          <div class="bar-col" title="${h.hour} : ${h.orders} commande(s) (${euro(h.revenue)})">
+            <div class="bar-val">${h.orders}</div>
+            <div class="bar-fill" style="height:${bh}px;background:var(--ink);"></div>
+            <div class="bar-lbl">${h.hour}</div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  // Top 10 produits rentables
   document.getElementById('analyticsTopProducts').innerHTML = a.topProducts?.length
     ? a.topProducts.map((p, idx) => `
-        <div style="display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid var(--border);font-size:13px;">
-          <div><strong>#${idx + 1} ${esc(p.name)}</strong></div>
-          <div><strong>${p.qty} vendu(s)</strong> • <span style="color:var(--brand-dark);font-weight:700;">${euro(p.revenue)}</span></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);font-size:13px;gap:10px;">
+          <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+            <span style="width:24px;height:24px;border-radius:7px;background:var(--surface-2);display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:11.5px;flex-shrink:0;">${idx + 1}</span>
+            <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.name)}</strong>
+          </div>
+          <div class="num" style="white-space:nowrap;"><strong>${p.qty}×</strong> • <span style="color:var(--brand-dark);font-weight:700;">${euro(p.revenue)}</span>${p.sharePct ? ` <span style="font-size:11px;color:var(--muted);">(${p.sharePct}%)</span>` : ''}</div>
         </div>`).join('')
-    : '<p style="color:var(--muted);font-size:13px;">Aucune vente enregistrée.</p>';
+    : '<p style="color:var(--muted);font-size:13px;">Aucune vente enregistrée sur cette période.</p>';
 }
 
 // --- CODES PROMO ADMIN ---
@@ -2181,13 +2452,16 @@ function renderAdminStoreBar() {
   const st = document.getElementById('admStoreStatus');
   const btn = document.getElementById('admToggleOpenBtn');
   const sc = document.getElementById('admSchedStatus');
+  const pulse = document.getElementById('admLivePulse');
   if (adminStore.isOpen) {
     st.textContent = 'Boutique ouverte — réception active'; st.style.color = 'var(--brand-dark)';
     btn.textContent = 'Fermer la boutique'; btn.className = 'btn btn-danger btn-sm';
+    if (pulse) pulse.classList.remove('closed');
     sc.textContent = '';
   } else {
     st.textContent = 'Boutique fermée (commandes planifiées autorisées)'; st.style.color = 'var(--danger)';
     btn.textContent = 'Ouvrir maintenant'; btn.className = 'btn btn-brand btn-sm';
+    if (pulse) pulse.classList.add('closed');
     sc.textContent = adminStore.scheduledOpenAt ? `Réouverture auto : ${new Date(adminStore.scheduledOpenAt).toLocaleString('fr-FR')}` : '';
   }
 }
@@ -2210,8 +2484,30 @@ async function adminScheduleOpen() {
   } catch (err) { showToast(err.message); }
 }
 
+let adminOrderFilter = 'all';
+
+function setAdminOrderFilter(f) {
+  adminOrderFilter = f || 'all';
+  document.querySelectorAll('#admOrdersFilters .filter-pill').forEach(b => {
+    b.classList.toggle('active', b.dataset.of === adminOrderFilter);
+  });
+  renderAdminOrders();
+}
+
 function renderAdminOrders() {
   document.getElementById('admOrdBadge').textContent = adminOrders.filter(o => o.status !== 'DELIVERED' && o.status !== 'CANCELLED').length;
+  const setCnt = (id, n) => { const el = document.getElementById(id); if (el) el.textContent = n; };
+  const isPend = o => o.status === 'AWAITING_ACCEPTANCE' || o.status === 'PENDING_PAYMENT' || !['PAID', 'CASH_ON_DELIVERY'].includes(o.paymentStatus);
+  const isKit = o => !isPend(o) && ['PREPARING', 'READY_FOR_PICKUP', 'SCHEDULED'].includes(o.status);
+  const isDel = o => o.status === 'OUT_FOR_DELIVERY';
+  const isDone = o => o.status === 'DELIVERED' || o.status === 'CANCELLED';
+
+  setCnt('ofCntAll', adminOrders.length);
+  setCnt('ofCntPending', adminOrders.filter(isPend).length);
+  setCnt('ofCntKitchen', adminOrders.filter(isKit).length);
+  setCnt('ofCntDelivery', adminOrders.filter(isDel).length);
+  setCnt('ofCntDone', adminOrders.filter(isDone).length);
+
   const late = adminOrders.filter(o => o.status === 'PREPARING' && o.isLate);
   const lb = document.getElementById('lateAlert');
   if (late.length) {
@@ -2220,11 +2516,18 @@ function renderAdminOrders() {
   } else lb.classList.remove('show');
 
   const grid = document.getElementById('admOrdersGrid');
-  if (!adminOrders.length) {
-    grid.innerHTML = '<div class="panel" style="grid-column:1/-1;text-align:center;color:var(--muted);padding:38px;">Aucune commande pour le moment. Les nouvelles commandes arrivent en direct ici.</div>';
+  const visible = adminOrders.filter(o => {
+    if (adminOrderFilter === 'pending') return isPend(o);
+    if (adminOrderFilter === 'kitchen') return isKit(o);
+    if (adminOrderFilter === 'delivery') return isDel(o);
+    if (adminOrderFilter === 'done') return isDone(o);
+    return true;
+  });
+  if (!visible.length) {
+    grid.innerHTML = `<div class="panel" style="grid-column:1/-1;text-align:center;color:var(--muted);padding:38px;">${adminOrders.length ? 'Aucune commande dans ce filtre.' : 'Aucune commande pour le moment. Les nouvelles commandes arrivent en direct ici.'}</div>`;
     return;
   }
-  grid.innerHTML = adminOrders.map(o => {
+  grid.innerHTML = visible.map(o => {
     const isUnpaidPending = o.status === 'PENDING_PAYMENT' || !['PAID', 'CASH_ON_DELIVERY'].includes(o.paymentStatus);
     const isWaitingAccept = !isUnpaidPending && o.status === 'AWAITING_ACCEPTANCE';
     const cls = o.status === 'DELIVERED' ? 'done'
@@ -3791,8 +4094,9 @@ function connectRoleSSE(roleChannel) {
     roleSSE.addEventListener('reviews_updated', e => { reviews = JSON.parse(e.data).reviews || reviews; renderAdminPolls(); });
     roleSSE.addEventListener('menu_updated', e => { menu = JSON.parse(e.data).menu || menu; renderAdminMenu(); });
     roleSSE.addEventListener('order_updated', e => {
-      const { order } = JSON.parse(e.data);
+      const { order, stats } = JSON.parse(e.data);
       adminOrders = adminOrders.map(o => o.id === order.id ? order : o);
+      if (stats) renderAdminStats(stats);
       renderAdminOrders();
     });
     roleSSE.addEventListener('orders_late_batch', e => {
