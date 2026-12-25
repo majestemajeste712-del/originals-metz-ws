@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=26" />
+  <link rel="stylesheet" href="/styles.css?v=27" />
 </head>
 <body>
   <div id="toast" class="toast"></div>
@@ -53,11 +53,11 @@
         <div class="toggle-row"><span>Réduire les animations</span><label class="switch"><input id="accReduceMotion" type="checkbox" onchange="setA11y('reduceMotion', this.checked)" /><span class="slider"></span></label></div>
         <div class="toggle-row"><span>Sons de l’app</span><label class="switch"><input id="accSounds" type="checkbox" checked onchange="setA11y('soundsEnabled', this.checked)" /><span class="slider"></span></label></div>
       </div>
-      <div>
+      <div id="drawerInfoSection">
         <div class="drawer-section-title">Original’s Metz</div>
         <button class="drawer-link" onclick="closeSideDrawer(); openInstallModal()"><span class="drawer-link-left">Installer l’application</span></button>
         <a id="drawerCallResto" href="tel:0699658594" class="drawer-link"><span class="drawer-link-left">Appeler le restaurant</span></a>
-        <button class="drawer-link" onclick="closeSideDrawer(); openStoreReviewModal()"><span class="drawer-link-left">Envoyer un avis privé</span></button>
+        <button id="drawerPrivateReviewBtn" class="drawer-link" onclick="closeSideDrawer(); openStoreReviewModal()"><span class="drawer-link-left">Envoyer un avis privé</span></button>
       </div>
     </div>
   </aside>
@@ -87,7 +87,7 @@
         <div class="brand" onclick="goHome()">
           <div class="ws-logo">WS</div>
           <div>
-            <div class="brand-title"><span id="navStoreName">Original’s</span><span class="v2-tag">V2</span></div>
+            <div class="brand-title"><span id="navStoreName">Original’s</span><span id="navRoleTag" class="v2-tag">V2</span></div>
             <div class="brand-sub" id="navSubtitle">Livraison &amp; Click &amp; Collect</div>
           </div>
         </div>
@@ -890,41 +890,57 @@
     </div><!-- /.admin-workspace -->
   </div>
 
-  <!-- ==================== VUE 4 : ESPACE LIVREUR (MULTI-COMMANDES + ITINÉRAIRE OPTIMISÉ) ==================== -->
-  <div id="viewDriver" class="role-shell" style="display:none;">
+  <!-- ==================== VUE 4 : ORIGINAL’S LIVREUR (SCAN QR + ITINÉRAIRE ALGO + APPEL / CHAT) ==================== -->
+  <div id="viewDriver" class="role-shell" style="display:none;max-width:960px;">
     <div id="drvListSection">
-      <!-- Présence GPS Flotte en direct -->
-      <div class="panel" style="margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-        <div>
-          <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;">GPS Flotte en direct</div>
-          <div id="drvFleetPresenceText" style="font-size:14px;font-weight:700;margin-top:2px;">Partage GPS inactif — activez-le pour être visible par le restaurant</div>
+      <!-- Carte d'action principale Livreur : Scanner QR + GPS + Appeler le restaurant -->
+      <div class="panel" style="margin-bottom:16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:11px;">
+            <span id="drvLivePulse" class="live-pulse closed"></span>
+            <div>
+              <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;">Original’s Livreur • GPS en direct</div>
+              <div id="drvFleetPresenceText" style="font-size:14px;font-weight:700;margin-top:2px;">Activez votre GPS pour être visible et optimiser votre tournée</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="drvFleetGpsBtn" type="button" class="btn btn-brand btn-sm" onclick="driverToggleFleetGps()">Activer mon GPS</button>
+            <a id="drvTopCallRestoBtn" href="tel:0699658594" class="btn btn-soft btn-sm">Appeler le restaurant</a>
+            <button id="drvFleetSimBtn" type="button" class="btn btn-ghost btn-sm" onclick="driverToggleFleetSimGps()">Simuler GPS</button>
+          </div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button id="drvFleetGpsBtn" type="button" class="btn btn-brand btn-sm" onclick="driverToggleFleetGps()">Activer mon GPS</button>
-          <button id="drvFleetSimBtn" type="button" class="btn btn-soft btn-sm" onclick="driverToggleFleetSimGps()">Simuler GPS (Test PC)</button>
+
+        <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div>
+            <strong style="font-size:14.5px;">Scanner un QR Code (ticket cuisine ou client)</strong>
+            <div style="font-size:12px;color:var(--muted);margin-top:2px;">Scannez 1 ou plusieurs tickets cuisine : l’algorithme ajoute automatiquement la course et recalcule votre meilleur itinéraire.</div>
+          </div>
+          <button id="drvScanMainBtn" type="button" class="btn btn-ink" onclick="driverToggleCamera('ticket')">Scanner un QR Code</button>
         </div>
+        <div id="drvQrTicket" style="margin-top:10px;"></div>
       </div>
 
       <!-- Tournée Optimisée Multi-Commandes (affichée dès qu'au moins 1 commande est sur le livreur) -->
-      <div id="drvTourPanel" class="panel" style="display:none;margin-bottom:16px;border:2px solid var(--brand-dark);">
+      <div id="drvTourPanel" class="panel" style="display:none;margin-bottom:16px;border:1.5px solid var(--brand-dark);">
         <h3>
           <span id="drvTourTitle">Ma tournée optimisée</span>
           <span id="drvTourSummaryPill" class="pill pill-open">0 km</span>
         </h3>
-        <div id="drvTourSavedHint" style="font-size:12px;color:var(--brand-dark);font-weight:700;margin-bottom:10px;"></div>
+        <div id="drvTourSavedHint" style="font-size:12.5px;color:var(--brand-dark);font-weight:600;margin-bottom:12px;"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-          <button id="drvStartTourBtn" type="button" class="btn btn-brand btn-sm" onclick="driverStartFullTour()">Démarrer toute la tournée &amp; notifier clients</button>
+          <button id="drvStartTourBtn" type="button" class="btn btn-brand btn-sm" onclick="driverStartFullTour()">Démarrer la tournée &amp; notifier clients</button>
           <a id="drvMultiGmapsBtn" href="#" target="_blank" class="btn btn-ink btn-sm">Itinéraire complet (Google Maps)</a>
           <a id="drvNextWazeBtn" href="#" target="_blank" class="btn btn-blue btn-sm">Waze → Étape 1</a>
+          <a id="drvTourCallRestoBtn" href="tel:0699658594" class="btn btn-soft btn-sm">Appeler le restaurant</a>
         </div>
-        <div id="driverTourMap" class="map-box" style="height:280px;margin-bottom:12px;"></div>
+        <div id="driverTourMap" class="map-box" style="height:290px;margin-bottom:14px;"></div>
         <div id="drvTourStopsList"></div>
       </div>
 
       <!-- Prise de commandes multi-commandes + Lot intelligent le plus proche -->
-      <div class="panel" style="margin-bottom:16px;">
+      <div class="panel">
         <h3>
-          <span>Commandes disponibles au restaurant</span>
+          <span>Commandes prêtes au restaurant</span>
           <button type="button" class="btn btn-soft btn-sm" onclick="loadDriverOrders()">Actualiser</button>
         </h3>
         <div id="drvSuggestedBatchBox" style="margin-bottom:12px;"></div>
@@ -934,15 +950,9 @@
           <button type="button" class="btn btn-brand" onclick="driverTakeSelectedBatch()">Prendre la sélection &amp; calculer mon itinéraire</button>
         </div>
       </div>
-
-      <div class="panel">
-        <h3>Scanner un ticket cuisine (QR)</h3>
-        <button class="btn btn-ink btn-sm" onclick="driverToggleCamera('ticket')">Ouvrir la caméra</button>
-        <div id="drvQrTicket" style="margin-top:10px;"></div>
-      </div>
     </div>
     <div id="drvActiveSection" style="display:none;">
-      <button class="btn btn-soft" style="margin-bottom:14px;" onclick="driverBackToList()">← Toutes les courses</button>
+      <button class="btn btn-soft" style="margin-bottom:14px;" onclick="driverBackToList()">← Retour à ma tournée</button>
       <div class="track-layout">
         <div>
           <div class="panel" style="margin-bottom:16px;">
@@ -1318,6 +1328,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=26"></script>
+  <script src="/app.js?v=27"></script>
 </body>
 </html>

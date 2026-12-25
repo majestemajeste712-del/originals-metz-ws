@@ -935,30 +935,42 @@ app.post('/api/driver/scan-ticket/:ticketQrToken', requireRole('driver', 'admin'
   if (order.status === 'DELIVERED') return res.status(400).json({ error: 'Déjà livrée.' });
 
   const store = await db.getStore();
+  const alreadyOutWithMe = order.status === 'OUT_FOR_DELIVERY' && order.driverId === req.user.id;
+  const freshDriver = (await db.getUserById(req.user.id)) || req.user;
+  const locObj = (freshDriver.driverLat != null && freshDriver.driverLng != null)
+    ? { lat: freshDriver.driverLat, lng: freshDriver.driverLng, updatedAt: freshDriver.driverLocAt || new Date().toISOString() }
+    : (order.driver?.location || null);
   const driver = {
     ...(order.driver || {}),
     id: req.user.id,
-    name: String(req.body.driverName || req.user.fullName || 'Livreur WS').trim(),
-    phone: String(req.body.driverPhone || req.user.phone || store.phone).trim(),
-    startedAt: order.driver?.startedAt || new Date().toISOString()
+    name: String(req.body.driverName || freshDriver.fullName || 'Livreur WS').trim(),
+    phone: String(req.body.driverPhone || freshDriver.phone || store.phone).trim(),
+    startedAt: order.driver?.startedAt || new Date().toISOString(),
+    location: locObj
   };
 
   await db.updateOrderFields(order.id, { driverId: req.user.id, status: 'OUT_FOR_DELIVERY', isLate: false, driver });
   await reindexDriverRouteStops(req.user.id);
-  const msg = await db.addOrderMessage(order.id, {
-    sender: 'driver', senderName: driver.name,
-    text: `Bonjour ${order.customerName}, j’ai récupéré votre commande ${order.orderNumber}, je suis en route.`
-  });
+  let msg = null;
+  if (!alreadyOutWithMe) {
+    msg = await db.addOrderMessage(order.id, {
+      sender: 'driver', senderName: driver.name,
+      text: `Bonjour ${order.customerName}, j’ai récupéré votre commande ${order.orderNumber}, je suis en route.`
+    });
+  }
 
   const fresh = await db.getOrderById(order.id);
   const enriched = await enrichOrderWithQr(fresh, await getBaseUrl(req));
-  realtime.emit(`order:${order.id}`, 'driver_on_the_way', { order: enriched });
-  realtime.emit(`order:${order.id}`, 'chat_message', { orderId: order.id, message: msg });
+  if (!alreadyOutWithMe) {
+    realtime.emit(`order:${order.id}`, 'driver_on_the_way', { order: enriched });
+    if (msg) realtime.emit(`order:${order.id}`, 'chat_message', { orderId: order.id, message: msg });
+  }
   realtime.emit(`order:${order.id}`, 'order_updated', { order: enriched });
-  realtime.emit('admin', 'order_updated', { order: fresh });
+  realtime.emit('admin', 'order_updated', { order: fresh, stats: await db.getTodayStats() });
   realtime.emit('driver', 'order_updated', { order: fresh });
   await emitFleetSnapshot();
-  res.json({ order: enriched });
+  const fleetState = await computeDriverState(freshDriver);
+  res.json({ order: enriched, fleetState });
 });
 
 app.post('/api/driver/location/:ticketQrToken', requireRole('driver', 'admin'), async (req, res) => {
