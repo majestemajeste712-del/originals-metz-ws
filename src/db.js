@@ -42,6 +42,12 @@ function defaultStoreConfig() {
     isOpen: true,
     scheduledOpenAt: null,
     deliveryFee: 0,
+    deliveryPricingMode: 'per_km', // 'zones' | 'per_km'
+    deliveryBaseFee: 0,
+    deliveryPricePerKm: 0.50,
+    deliveryFreeRadiusKm: 0,
+    deliveryMinFee: 0,
+    deliveryMaxFee: 0,
     deliveryZones: v2Catalog.DEFAULT_DELIVERY_ZONES,
     clickAndCollectEnabled: true,
     loyaltyEnabled: true,
@@ -483,12 +489,23 @@ async function updateStore(patch) {
   const next = { ...current };
   const allowed = [
     'restaurantName', 'address', 'lat', 'lng', 'phone', 'hoursText',
-    'isOpen', 'scheduledOpenAt', 'deliveryFee', 'deliveryZones', 'clickAndCollectEnabled', 'loyaltyEnabled',
+    'isOpen', 'scheduledOpenAt', 'deliveryFee', 'deliveryPricingMode',
+    'deliveryBaseFee', 'deliveryPricePerKm', 'deliveryFreeRadiusKm', 'deliveryMinFee', 'deliveryMaxFee',
+    'deliveryZones', 'clickAndCollectEnabled', 'loyaltyEnabled',
     'prepMinutesBeforeLate', 'autoAcceptOrders', 'allowCashPayment', 'allowBankTransfer', 'paymentProvider',
     'sumupMerchantCode', 'bankHolderName', 'bankName', 'bankVisaPayoutNote', 'baseUrl', 'orderCounter'
   ];
   for (const k of allowed) {
     if (patch[k] !== undefined) next[k] = patch[k];
+  }
+  if (patch.deliveryPricingMode !== undefined) {
+    next.deliveryPricingMode = patch.deliveryPricingMode === 'per_km' ? 'per_km' : 'zones';
+  }
+  for (const nk of ['deliveryBaseFee', 'deliveryPricePerKm', 'deliveryFreeRadiusKm', 'deliveryMinFee', 'deliveryMaxFee']) {
+    if (patch[nk] !== undefined) {
+      const v = Number(patch[nk]);
+      next[nk] = Number.isFinite(v) && v >= 0 ? Number(Math.min(100, v).toFixed(2)) : 0;
+    }
   }
   if (patch.lat !== undefined) {
     const la = Number(patch.lat);

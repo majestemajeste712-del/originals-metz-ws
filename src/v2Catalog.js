@@ -116,11 +116,45 @@ function computeDeliveryQuote({ fulfillmentType, lat, lng, store }) {
   const zones = (Array.isArray(store?.deliveryZones) && store.deliveryZones.length)
     ? [...store.deliveryZones].sort((a, b) => Number(a.maxKm) - Number(b.maxKm))
     : DEFAULT_DELIVERY_ZONES;
+  const maxKm = Number(zones[zones.length - 1]?.maxKm || 12);
+  const pricingMode = store?.deliveryPricingMode === 'per_km' ? 'per_km' : 'zones';
 
   if (lat != null && lng != null && !Number.isNaN(Number(lat)) && !Number.isNaN(Number(lng))) {
     const rLat = Number(store?.lat) || 49.1315;
     const rLng = Number(store?.lng) || 6.1710;
     const dist = Number(haversineKm(rLat, rLng, Number(lat), Number(lng)).toFixed(2));
+
+    if (dist > maxKm) {
+      return {
+        fulfillmentType: 'delivery',
+        fee: Number(zones[zones.length - 1]?.fee ?? 0),
+        zoneName: `Hors zone (> ${maxKm} km — ${dist} km)`,
+        distanceKm: dist,
+        outOfZone: true,
+        maxKm
+      };
+    }
+
+    if (pricingMode === 'per_km') {
+      const baseFee = Math.max(0, Number(store?.deliveryBaseFee) || 0);
+      const perKm = Math.max(0, Number(store?.deliveryPricePerKm) || 0);
+      const freeKm = Math.max(0, Number(store?.deliveryFreeRadiusKm) || 0);
+      const minFee = Math.max(0, Number(store?.deliveryMinFee) || 0);
+      const maxFee = Math.max(0, Number(store?.deliveryMaxFee) || 0);
+      const billableKm = Math.max(0, dist - freeKm);
+      let fee = baseFee + billableKm * perKm;
+      if (minFee > 0) fee = Math.max(minFee, fee);
+      if (maxFee > 0) fee = Math.min(maxFee, fee);
+      fee = Number(fee.toFixed(2));
+      return {
+        fulfillmentType: 'delivery',
+        fee,
+        zoneName: `Tarif au km (${dist.toFixed(1).replace('.', ',')} km • max ${maxKm} km)`,
+        distanceKm: dist,
+        outOfZone: false
+      };
+    }
+
     for (const z of zones) {
       if (dist <= Number(z.maxKm)) {
         return {
@@ -132,24 +166,19 @@ function computeDeliveryQuote({ fulfillmentType, lat, lng, store }) {
         };
       }
     }
-    const maxKm = Number(zones[zones.length - 1]?.maxKm || 12);
-    const lastFee = Number(zones[zones.length - 1]?.fee ?? 0);
-    return {
-      fulfillmentType: 'delivery',
-      fee: Number.isFinite(lastFee) ? lastFee : 0,
-      zoneName: `Hors zone (> ${maxKm} km — ${dist} km)`,
-      distanceKm: dist,
-      outOfZone: true,
-      maxKm
-    };
   }
 
-  // Fallback si pas de coordonnées GPS connues : tarif standard boutique
-  const stdFee = Number(store?.deliveryFee ?? 0);
+  // Fallback si pas de coordonnées GPS connues : tarif standard boutique (ou base + min si mode au km)
+  let stdFee = Number(store?.deliveryFee ?? 0);
+  if (pricingMode === 'per_km' && stdFee === 0) {
+    const baseFee = Math.max(0, Number(store?.deliveryBaseFee) || 0);
+    const minFee = Math.max(0, Number(store?.deliveryMinFee) || 0);
+    stdFee = Math.max(baseFee, minFee);
+  }
   return {
     fulfillmentType: 'delivery',
-    fee: Number.isFinite(stdFee) ? stdFee : 0,
-    zoneName: 'Metz & Agglomération',
+    fee: Number.isFinite(stdFee) ? Number(stdFee.toFixed(2)) : 0,
+    zoneName: pricingMode === 'per_km' ? `Livraison au km (rayon max ${maxKm} km)` : 'Metz & Agglomération',
     distanceKm: null,
     outOfZone: false
   };

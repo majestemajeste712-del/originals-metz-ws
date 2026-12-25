@@ -753,13 +753,25 @@ function renderFulfillmentInfo() {
     el.innerHTML = '<strong style="color:var(--brand-dark);">Click &amp; Collect : 0,00 € livraison</strong> • Retrait au 55 Av. de Thionville, Metz (~15 min)';
   } else {
     const zones = store?.deliveryZones || [];
-    const allFree = zones.length ? zones.every(z => Number(z.fee) === 0) : Number(store?.deliveryFee ?? 0) === 0;
-    if (allFree) {
-      el.innerHTML = '<strong style="color:var(--brand-dark);">Livraison offerte (0,00 €)</strong> sur Metz &amp; Agglomération • Aucun minimum';
-    } else if (zones.length) {
-      el.textContent = 'Zones Metz : ' + zones.map(z => `${euro(z.fee)} (≤${z.maxKm} km)`).join(' • ');
+    const maxKm = zones.length ? zones[zones.length - 1].maxKm : 12;
+    if (store?.deliveryPricingMode === 'per_km') {
+      const base = Number(store.deliveryBaseFee || 0);
+      const pkm = Number(store.deliveryPricePerKm || 0);
+      const minF = Number(store.deliveryMinFee || 0);
+      if (base === 0 && pkm === 0 && minF === 0) {
+        el.innerHTML = `<strong style="color:var(--brand-dark);">Livraison offerte (0,00 €)</strong> jusqu’à ${maxKm} km • Aucun minimum`;
+      } else {
+        el.textContent = `Livraison ajustée au km : ${base > 0 ? euro(base) + ' + ' : ''}${euro(pkm)}/km (jusqu’à ${maxKm} km)`;
+      }
     } else {
-      el.textContent = `Livraison Metz : ${euro(store?.deliveryFee ?? 0)} • Aucun minimum`;
+      const allFree = zones.length ? zones.every(z => Number(z.fee) === 0) : Number(store?.deliveryFee ?? 0) === 0;
+      if (allFree) {
+        el.innerHTML = '<strong style="color:var(--brand-dark);">Livraison offerte (0,00 €)</strong> sur Metz &amp; Agglomération • Aucun minimum';
+      } else if (zones.length) {
+        el.textContent = 'Zones Metz : ' + zones.map(z => `${euro(z.fee)} (≤${z.maxKm} km)`).join(' • ');
+      } else {
+        el.textContent = `Livraison Metz : ${euro(store?.deliveryFee ?? 0)} • Aucun minimum`;
+      }
     }
   }
 }
@@ -916,7 +928,9 @@ function showClientStorefront() {
 function renderStoreHero() {
   if (!store) return;
   document.getElementById('heroTitle').textContent = store.restaurantName;
-  const feeText = Number(store.deliveryFee) === 0 ? 'Livraison offerte (0,00 €)' : `Livraison ${euro(store.deliveryFee)}`;
+  const feeText = store.deliveryPricingMode === 'per_km'
+    ? `Livraison au km (${Number(store.deliveryBaseFee || 0) > 0 ? euro(store.deliveryBaseFee) + ' + ' : ''}${euro(store.deliveryPricePerKm || 0)}/km)`
+    : (Number(store.deliveryFee) === 0 ? 'Livraison offerte (0,00 €)' : `Livraison ${euro(store.deliveryFee)}`);
   document.getElementById('heroMeta').textContent =
     `${store.address} • ${store.hoursText} • ${feeText} • Aucun minimum`;
   document.getElementById('heroCallResto').href = 'tel:' + String(store.phone || '').replace(/\s+/g, '');
@@ -2522,12 +2536,80 @@ async function adminUnbanIp(ip) {
   showToast('IP débloquée.');
 }
 
-// --- CARTE GPS INTERACTIVE DU RESTAURANT & DESSIN DES RAYONS DE LIVRAISON (KM) ---
+// --- CARTE GPS INTERACTIVE DU RESTAURANT & DESSIN DES RAYONS DE LIVRAISON (KM / AU KM) ---
 let adminZoneMap = null;
 let zoneRestoMarker = null;
 let zoneCircles = {};
 let zoneHandles = {};
-let zoneDrawMode = 'drag'; // 'drag' | 'z1' | 'z2' | 'z3'
+let zoneTestMarker = null;
+let zoneDrawMode = 'drag'; // 'drag' | 'z1' | 'z2' | 'z3' | 'test'
+let adminDeliveryPricingMode = 'zones'; // 'zones' | 'per_km'
+
+function computePreviewDeliveryFee(distKm) {
+  const z1 = Number(document.getElementById('z1Km')?.value) || 3;
+  const z2 = Number(document.getElementById('z2Km')?.value) || 7;
+  const z3 = Number(document.getElementById('z3Km')?.value) || 12;
+  if (distKm > z3) return { outOfZone: true, fee: 0, label: `Hors zone (> ${z3} km)` };
+  if (adminDeliveryPricingMode === 'per_km') {
+    const base = readNumField('asDelBaseFee', 0);
+    const pkm = readNumField('asDelPerKm', 0);
+    const freeKm = readNumField('asDelFreeKm', 0);
+    const minF = readNumField('asDelMinFee', 0);
+    const maxF = readNumField('asDelMaxFee', 0);
+    let fee = base + Math.max(0, distKm - freeKm) * pkm;
+    if (minF > 0) fee = Math.max(minF, fee);
+    if (maxF > 0) fee = Math.min(maxF, fee);
+    fee = Number(fee.toFixed(2));
+    return { outOfZone: false, fee, label: `${euro(fee)} (au km)` };
+  }
+  if (distKm <= z1) { const f = readNumField('z1Fee', 0); return { outOfZone: false, fee: f, label: `Zone 1 • ${euro(f)}` }; }
+  if (distKm <= z2) { const f = readNumField('z2Fee', 0); return { outOfZone: false, fee: f, label: `Zone 2 • ${euro(f)}` }; }
+  const f = readNumField('z3Fee', 0);
+  return { outOfZone: false, fee: f, label: `Zone 3 • ${euro(f)}` };
+}
+
+function updatePerKmPreview() {
+  const maxKm = Number(document.getElementById('z3Km')?.value) || 12;
+  const lbl = document.getElementById('pkMaxKmLabel');
+  if (lbl) lbl.textContent = maxKm.toFixed(1).replace('.', ',');
+  const rng = document.getElementById('pkMaxKmRange');
+  if (rng) rng.value = Math.min(Number(rng.max), maxKm);
+  const bar = document.getElementById('perKmPreviewBar');
+  if (!bar) return;
+  const samples = [1, 3, 5, 8, Math.min(12, maxKm)].filter((v, i, arr) => v <= maxKm && arr.indexOf(v) === i);
+  const prevMode = adminDeliveryPricingMode;
+  adminDeliveryPricingMode = 'per_km';
+  const chips = samples.map(km => `<strong>${km} km</strong> → ${euro(computePreviewDeliveryFee(km).fee)}`).join(' &nbsp;•&nbsp; ');
+  adminDeliveryPricingMode = prevMode;
+  bar.innerHTML = `<div style="color:var(--muted);font-size:11px;margin-bottom:3px;">Aperçu automatique selon la distance client :</div><div>${chips} &nbsp;•&nbsp; <span style="color:var(--danger);font-weight:700;">&gt; ${maxKm} km = Hors zone</span></div>`;
+}
+
+function setDeliveryPricingMode(mode) {
+  adminDeliveryPricingMode = mode === 'per_km' ? 'per_km' : 'zones';
+  document.getElementById('dpModeZones')?.classList.toggle('active', adminDeliveryPricingMode === 'zones');
+  document.getElementById('dpModePerKm')?.classList.toggle('active', adminDeliveryPricingMode === 'per_km');
+  const pkBox = document.getElementById('perKmPricingBox');
+  const zGrid = document.getElementById('zonesCardsGrid');
+  if (pkBox) pkBox.style.display = adminDeliveryPricingMode === 'per_km' ? 'block' : 'none';
+  if (zGrid) zGrid.style.display = adminDeliveryPricingMode === 'per_km' ? 'none' : 'grid';
+  const z1Btn = document.getElementById('zmModeZ1');
+  const z2Btn = document.getElementById('zmModeZ2');
+  if (z1Btn) z1Btn.style.display = adminDeliveryPricingMode === 'per_km' ? 'none' : 'inline-block';
+  if (z2Btn) z2Btn.style.display = adminDeliveryPricingMode === 'per_km' ? 'none' : 'inline-block';
+  const stdBtn = document.getElementById('zonePresetStdBtn');
+  if (stdBtn) stdBtn.textContent = adminDeliveryPricingMode === 'per_km' ? '0,50 € / km' : '3,50 / 5 / 7 €';
+  const leg = document.getElementById('zoneMapLegend');
+  if (leg) {
+    leg.innerHTML = adminDeliveryPricingMode === 'per_km'
+      ? '<span style="color:#d97706;">● Rayon max de livraison (prix calculé automatiquement au km)</span>'
+      : '<span style="color:#15803d;">● Zone 1 proche</span><span style="color:#1d4ed8;">● Zone 2 agglo</span><span style="color:#d97706;">● Zone 3 rayon max (hors cercle = hors zone)</span>';
+  }
+  if (adminDeliveryPricingMode === 'per_km' && (zoneDrawMode === 'z1' || zoneDrawMode === 'z2')) {
+    setZoneDrawMode('drag');
+  }
+  updatePerKmPreview();
+  if (adminZoneMap) redrawAdminZoneShapes(false);
+}
 
 function offsetPointByKm(lat, lng, km, bearingDeg) {
   const R = 6371;
@@ -2567,14 +2649,16 @@ function updateGpsCoordsLabel(lat, lng) {
 
 function setZoneDrawMode(mode) {
   zoneDrawMode = mode;
-  ['drag', 'z1', 'z2', 'z3'].forEach(m => {
-    const id = m === 'drag' ? 'zmModeDrag' : ('zmMode' + m.toUpperCase());
+  ['drag', 'z1', 'z2', 'z3', 'test'].forEach(m => {
+    const id = m === 'drag' ? 'zmModeDrag' : (m === 'test' ? 'zmModeTest' : ('zmMode' + m.toUpperCase()));
     document.getElementById(id)?.classList.toggle('active', mode === m);
   });
   const mapEl = document.getElementById('adminZoneMap');
   if (mapEl) mapEl.style.cursor = mode === 'drag' ? '' : 'crosshair';
-  if (mode !== 'drag') {
-    const names = { z1: 'Zone 1 (Proche)', z2: 'Zone 2 (Agglo)', z3: 'Zone 3 (Rayon Max)' };
+  if (mode === 'test') {
+    showToast('Cliquez sur n’importe quelle rue / ville pour calculer la distance et le tarif client.');
+  } else if (mode !== 'drag') {
+    const names = { z1: 'Zone 1 (Proche)', z2: 'Zone 2 (Agglo)', z3: 'Rayon Max' };
     showToast(`Cliquez sur un point de la carte pour fixer le rayon de ${names[mode]}.`);
   }
 }
@@ -2601,6 +2685,7 @@ function syncZoneRadiusFromUI(zoneIdx, rawVal, fit = false, draggingKey = null) 
   if (zoneIdx === 2) { z2 = v; if (z1 > z2) z1 = z2; if (z3 < z2) z3 = z2; }
   if (zoneIdx === 3) { z3 = v; if (z2 > z3) z2 = z3; if (z1 > z2) z1 = z2; }
   setZoneInputValues(z1, z2, z3);
+  updatePerKmPreview();
   redrawAdminZoneShapes(fit, draggingKey);
 }
 
@@ -2610,7 +2695,21 @@ function applyZoneFeePreset(preset) {
     document.getElementById('z1Fee').value = 0;
     document.getElementById('z2Fee').value = 0;
     document.getElementById('z3Fee').value = 0;
+    if (document.getElementById('asDelBaseFee')) {
+      document.getElementById('asDelBaseFee').value = 0;
+      document.getElementById('asDelPerKm').value = 0;
+      document.getElementById('asDelMinFee').value = 0;
+      updatePerKmPreview();
+    }
     showToast('Tarifs réglés à 0,00 € — cliquez sur Enregistrer en bas pour valider.');
+  } else if (adminDeliveryPricingMode === 'per_km') {
+    document.getElementById('asDelBaseFee').value = 0;
+    document.getElementById('asDelPerKm').value = 0.5;
+    document.getElementById('asDelFreeKm').value = 0;
+    document.getElementById('asDelMinFee').value = 0;
+    document.getElementById('asDelMaxFee').value = 0;
+    updatePerKmPreview();
+    showToast('Tarif 0,50 € / km appliqué — cliquez sur Enregistrer en bas.');
   } else {
     document.getElementById('asFee').value = 5;
     document.getElementById('z1Fee').value = 3.5;
@@ -2682,14 +2781,22 @@ function initOrRefreshAdminZoneMap() {
       zoneHandles[spec.key] = { marker: h, bearing: spec.bearing, color: spec.color };
     });
 
-    // Clic sur la carte en mode "Tracer Z1 / Z2 / Rayon Max"
+    // Clic sur la carte en mode "Tracer Z1 / Z2 / Rayon Max" ou "Tester un point"
     adminZoneMap.on('click', (e) => {
       if (zoneDrawMode === 'drag') return;
       const c = getAdminZoneCenter();
-      const distKm = Math.max(0.5, haversineKm(c.lat, c.lng, e.latlng.lat, e.latlng.lng));
+      const distKm = Number(haversineKm(c.lat, c.lng, e.latlng.lat, e.latlng.lng).toFixed(2));
+      if (zoneDrawMode === 'test') {
+        const res = computePreviewDeliveryFee(distKm);
+        if (zoneTestMarker) adminZoneMap.removeLayer(zoneTestMarker);
+        zoneTestMarker = L.marker([e.latlng.lat, e.latlng.lng], {
+          icon: makePinIcon(res.outOfZone ? 'Hors zone' : euro(res.fee), res.outOfZone ? '#dc2626' : '#15803d')
+        }).addTo(adminZoneMap).bindPopup(`<b>Test client</b><br/>Distance : <strong>${distKm.toFixed(1).replace('.', ',')} km</strong><br/>Tarif : <strong>${res.label}</strong>`).openPopup();
+        return;
+      }
       const idx = zoneDrawMode === 'z1' ? 1 : (zoneDrawMode === 'z2' ? 2 : 3);
-      syncZoneRadiusFromUI(idx, distKm, true);
-      showToast(`Rayon Zone ${idx} tracé à ${(Math.round(distKm * 2) / 2).toFixed(1).replace('.', ',')} km.`);
+      syncZoneRadiusFromUI(idx, Math.max(0.5, distKm), true);
+      showToast(`Rayon ${idx === 3 ? 'Max' : 'Zone ' + idx} tracé à ${(Math.round(Math.max(0.5, distKm) * 2) / 2).toFixed(1).replace('.', ',')} km.`);
     });
   }
 
@@ -2705,12 +2812,16 @@ function redrawAdminZoneShapes(fit = false, draggingKey = null) {
   const z3 = Math.max(z2, Number(document.getElementById('z3Km')?.value) || 12);
 
   if (draggingKey !== 'resto') zoneRestoMarker?.setLatLng([lat, lng]);
-  zoneCircles.z1?.setLatLng([lat, lng]).setRadius(z1 * 1000);
-  zoneCircles.z2?.setLatLng([lat, lng]).setRadius(z2 * 1000);
-  zoneCircles.z3?.setLatLng([lat, lng]).setRadius(z3 * 1000);
+  const isPerKm = adminDeliveryPricingMode === 'per_km';
+  zoneCircles.z1?.setLatLng([lat, lng]).setRadius(z1 * 1000).setStyle({ opacity: isPerKm ? 0 : 1, fillOpacity: isPerKm ? 0 : 0.18 });
+  zoneCircles.z2?.setLatLng([lat, lng]).setRadius(z2 * 1000).setStyle({ opacity: isPerKm ? 0 : 1, fillOpacity: isPerKm ? 0 : 0.12 });
+  zoneCircles.z3?.setLatLng([lat, lng]).setRadius(z3 * 1000).setStyle({ opacity: 1, fillOpacity: isPerKm ? 0.14 : 0.10 });
 
   const mapVals = { z1, z2, z3 };
   Object.entries(zoneHandles).forEach(([k, h]) => {
+    const visible = !isPerKm || k === 'z3';
+    h.marker.setOpacity(visible ? 1 : 0);
+    if (h.marker.getElement()) h.marker.getElement().style.pointerEvents = visible ? 'auto' : 'none';
     const km = mapVals[k];
     const lblText = `${km.toFixed(1).replace('.', ',')} km`;
     if (draggingKey === k) {
@@ -2823,6 +2934,14 @@ function fillAdminSettings() {
     document.getElementById('z2Fee').value = zs[1]?.fee ?? 0;
     document.getElementById('z3Fee').value = zs[2]?.fee ?? 0;
   }
+  if (document.getElementById('asDelBaseFee')) {
+    document.getElementById('asDelBaseFee').value = adminStore.deliveryBaseFee ?? 0;
+    document.getElementById('asDelPerKm').value = adminStore.deliveryPricePerKm ?? 0.5;
+    document.getElementById('asDelFreeKm').value = adminStore.deliveryFreeRadiusKm ?? 0;
+    document.getElementById('asDelMinFee').value = adminStore.deliveryMinFee ?? 0;
+    document.getElementById('asDelMaxFee').value = adminStore.deliveryMaxFee ?? 0;
+  }
+  setDeliveryPricingMode(adminStore.deliveryPricingMode || 'zones');
   if (adminZoneMap) redrawAdminZoneShapes(false);
 
   document.getElementById('asSumupMerchant').value = adminStore.sumupMerchantCode || '';
@@ -2869,6 +2988,12 @@ async function adminSaveSettings() {
         lng: Number(document.getElementById('asLng')?.value) || adminStore.lng || 6.1710,
         phone: document.getElementById('asPhone').value,
         deliveryFee: readNumField('asFee', 0),
+        deliveryPricingMode: adminDeliveryPricingMode,
+        deliveryBaseFee: readNumField('asDelBaseFee', 0),
+        deliveryPricePerKm: readNumField('asDelPerKm', 0),
+        deliveryFreeRadiusKm: readNumField('asDelFreeKm', 0),
+        deliveryMinFee: readNumField('asDelMinFee', 0),
+        deliveryMaxFee: readNumField('asDelMaxFee', 0),
         prepMinutesBeforeLate: Number(document.getElementById('asLate').value) || 15,
         autoAcceptOrders: !(document.getElementById('asManualAccept')?.checked !== false),
         notifications: {
