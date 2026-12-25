@@ -371,6 +371,24 @@ app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.
 
     const provider = store.paymentProvider || (store.stripeSecretKey ? 'stripe' : 'test');
 
+    // MODE ESPÈCES (à la livraison — toujours disponible si autorisé par la boutique)
+    if (paymentMethod === 'cash') {
+      if (store.allowCashPayment === false) {
+        return res.status(400).json({ error: 'Le paiement en espèces est temporairement désactivé.' });
+      }
+      const changeNote = req.body.cashChangeFor ? ` [Monnaie à prévoir sur ${String(req.body.cashChangeFor).slice(0, 20)}]` : '';
+      const order = await db.createOrder({
+        user: req.user, items,
+        generalNotes: (generalNotes ? String(generalNotes).trim() : '') + changeNote,
+        scheduledFor,
+        paymentMethod: 'espèces à la livraison',
+        paymentStatus: 'CASH_ON_DELIVERY',
+        clientLat, clientLng
+      });
+      const result = await dispatchOrderToKitchen(order, baseUrl);
+      return res.status(201).json(result);
+    }
+
     if (provider === 'revolut_merchant' && store.revolutSecretKey) {
       const pendingOrder = await db.createOrder({
         user: req.user, items, generalNotes, scheduledFor,
@@ -896,7 +914,7 @@ app.get('/ticket/:id', requireRole('admin', 'driver'), async (req, res) => {
     .btn { background:#000; color:#fff; border:none; padding:10px 18px; border-radius:6px; cursor:pointer; font-family:sans-serif; font-weight:bold; }
     @media print { body { background:#fff; padding:0; } .ticket { box-shadow:none; width:100%; } .no-print { display:none; } }
   </style></head><body><div class="ticket">
-    <div class="ws-head"><div class="ws-logo">WS</div><div class="ws-sub">TICKET CUISINE • COMMANDE PAYÉE</div></div>
+    <div class="ws-head"><div class="ws-logo">WS</div><div class="ws-sub">TICKET CUISINE • ${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'À ENCAISSER EN ESPÈCES' : 'COMMANDE PAYÉE'}</div></div>
     <div class="order-box"><div class="order-num">${escapeHtml(order.orderNumber)}</div><div><strong>${escapeHtml(order.restaurantName)}</strong></div></div>
     ${order.scheduledFor ? `<div class="sched">PLANIFIÉE : ${escapeHtml(new Date(order.scheduledFor).toLocaleString('fr-FR'))}</div>` : ''}
     <div class="meta">
@@ -911,7 +929,7 @@ app.get('/ticket/:id', requireRole('admin', 'driver'), async (req, res) => {
     <div class="totals">
       <div class="trow"><span>Sous-total</span><span>${order.subtotal.toFixed(2)} €</span></div>
       <div class="trow"><span>Livraison</span><span>${order.deliveryFee.toFixed(2)} €</span></div>
-      <div class="trow big"><span>TOTAL PAYÉ</span><span>${order.total.toFixed(2)} €</span></div>
+      <div class="trow big"><span>${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'À ENCAISSER (ESPÈCES)' : 'TOTAL PAYÉ'}</span><span>${order.total.toFixed(2)} €</span></div>
     </div>
     <div class="qr-box">
       <img src="${enriched.ticketQrDataUrl}" alt="QR Livreur" />
@@ -949,13 +967,13 @@ app.get('/invoice/:id', requireAuth, async (req, res) => {
   </style></head><body><div class="inv">
     <div class="top">
       <div><span class="ws">WS</span><div style="font-weight:800;margin-top:6px;">${escapeHtml(order.restaurantName)}</div></div>
-      <div style="text-align:right;font-size:13px;"><strong>TICKET ${escapeHtml(order.orderNumber)}</strong><br/>${escapeHtml(new Date(order.createdAt).toLocaleString('fr-FR'))}<br/><span style="color:#15803d;font-weight:700;">PAYÉE (${escapeHtml(order.paymentMethod.toUpperCase())})</span></div>
+      <div style="text-align:right;font-size:13px;"><strong>TICKET ${escapeHtml(order.orderNumber)}</strong><br/>${escapeHtml(new Date(order.createdAt).toLocaleString('fr-FR'))}<br/><span style="color:${order.paymentStatus === 'CASH_ON_DELIVERY' ? '#b45309' : '#15803d'};font-weight:700;">${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'ESPÈCES À LA LIVRAISON' : 'PAYÉE (' + escapeHtml(order.paymentMethod.toUpperCase()) + ')'}</span></div>
     </div>
     <div style="font-size:13px;line-height:1.6;"><strong>Client :</strong> ${escapeHtml(order.customerName)} (${escapeHtml(order.customerPhone)})<br/><strong>Livraison :</strong> ${escapeHtml(order.address)} ${order.addressDetails ? '• ' + escapeHtml(order.addressDetails) : ''}</div>
     <table><tbody>${itemsHtml}</tbody></table>
     <div style="display:flex;justify-content:space-between;font-size:14px;color:#475569;"><span>Sous-total</span><span>${order.subtotal.toFixed(2)} €</span></div>
     <div style="display:flex;justify-content:space-between;font-size:14px;color:#475569;margin-top:4px;"><span>Livraison</span><span>${order.deliveryFee.toFixed(2)} €</span></div>
-    <div class="tot"><span>TOTAL TTC PAYÉ</span><span>${order.total.toFixed(2)} €</span></div>
+    <div class="tot"><span>${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'TOTAL À RÉGLER EN ESPÈCES' : 'TOTAL TTC PAYÉ'}</span><span>${order.total.toFixed(2)} €</span></div>
     <div class="qr"><img src="${enriched.clientQrDataUrl}" width="165" alt="QR Ticket" /><div style="font-size:12px;color:#475569;margin-top:6px;">Présentez ce ticket au livreur pour clôturer votre commande.</div><div class="no-print"><button class="btn" onclick="window.print()">Imprimer / Enregistrer PDF</button></div></div>
   </div></body></html>`);
 });

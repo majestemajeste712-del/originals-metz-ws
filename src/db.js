@@ -43,6 +43,7 @@ function defaultStoreConfig() {
     minOrder: 0,
     prepMinutesBeforeLate: 15,
     autoAcceptOrders: true,
+    allowCashPayment: true,
     paymentProvider: 'test',
     stripeSecretKey: process.env.STRIPE_SECRET_KEY || '',
     revolutSecretKey: process.env.REVOLUT_SECRET_KEY || '',
@@ -363,7 +364,7 @@ async function updateStore(patch) {
   const allowed = [
     'restaurantName', 'address', 'lat', 'lng', 'phone', 'hoursText',
     'isOpen', 'scheduledOpenAt', 'deliveryFee', 'prepMinutesBeforeLate',
-    'autoAcceptOrders', 'paymentProvider', 'revolutSandbox', 'revolutMeTag',
+    'autoAcceptOrders', 'allowCashPayment', 'paymentProvider', 'revolutSandbox', 'revolutMeTag',
     'revolutIban', 'revolutAccountName', 'baseUrl', 'orderCounter'
   ];
   for (const k of allowed) {
@@ -548,8 +549,8 @@ async function updateUserProfile(userId, patch) {
 async function getAllUsersWithStats() {
   const rows = await getDb().all(`
     SELECT u.*,
-      COUNT(CASE WHEN o.payment_status IN ('PAID', 'AWAITING_REVOLUT') THEN 1 END) as orders_count,
-      COALESCE(SUM(CASE WHEN o.payment_status = 'PAID' THEN o.total ELSE 0 END), 0) as total_spent,
+      COUNT(CASE WHEN o.payment_status IN ('PAID', 'AWAITING_REVOLUT', 'CASH_ON_DELIVERY') THEN 1 END) as orders_count,
+      COALESCE(SUM(CASE WHEN o.payment_status IN ('PAID', 'CASH_ON_DELIVERY') THEN o.total ELSE 0 END), 0) as total_spent,
       MAX(o.created_at) as last_order_at
     FROM users u
     LEFT JOIN orders o ON o.user_id = u.id
@@ -903,8 +904,8 @@ async function createOrder({ user, items, generalNotes, scheduledFor, paymentMet
     const targetDue = schedMs ? Math.max(now + prepMs, schedMs) : now + prepMs;
 
     const newId = uuidv4();
-    const isPaid = (paymentStatus || 'PAID') === 'PAID';
-    const initialStatus = !isPaid ? 'PENDING_PAYMENT' : (isFutureScheduled ? 'SCHEDULED' : 'PREPARING');
+    const isConfirmedForKitchen = ['PAID', 'CASH_ON_DELIVERY'].includes(paymentStatus || 'PAID');
+    const initialStatus = !isConfirmedForKitchen ? 'PENDING_PAYMENT' : (isFutureScheduled ? 'SCHEDULED' : 'PREPARING');
     const nowIso = new Date().toISOString();
 
     await tx.run(`
@@ -923,7 +924,7 @@ async function createOrder({ user, items, generalNotes, scheduledFor, paymentMet
       clip(generalNotes, 250), scheduledFor || null,
       subtotal, deliveryFee, total, paymentMethod || 'apple_pay',
       paymentStatus || 'PAID', stripeSessionId || null,
-      initialStatus, isPaid ? nowIso : null,
+      initialStatus, isConfirmedForKitchen ? nowIso : null,
       new Date(targetDue).toISOString(), nowIso
     ]);
     return newId;
@@ -988,19 +989,19 @@ async function getOrderByClientToken(t) { return mapOrder(await getDb().get('SEL
 async function getOrderByStripeSession(sid) { return mapOrder(await getDb().get('SELECT * FROM orders WHERE stripe_session_id = ?', [sid])); }
 
 async function getUserOrders(userId, limit = 30) {
-  const rows = await getDb().all("SELECT * FROM orders WHERE user_id = ? AND payment_status IN ('PAID', 'AWAITING_REVOLUT') ORDER BY created_at DESC LIMIT ?", [userId, limit]);
+  const rows = await getDb().all("SELECT * FROM orders WHERE user_id = ? AND payment_status IN ('PAID', 'AWAITING_REVOLUT', 'CASH_ON_DELIVERY') ORDER BY created_at DESC LIMIT ?", [userId, limit]);
   return Promise.all(rows.map(r => mapOrder(r, false)));
 }
 async function getRecentPaidOrders(limit = 100) {
-  const rows = await getDb().all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'AWAITING_REVOLUT') ORDER BY created_at DESC LIMIT ?", [limit]);
+  const rows = await getDb().all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'AWAITING_REVOLUT', 'CASH_ON_DELIVERY') ORDER BY created_at DESC LIMIT ?", [limit]);
   return Promise.all(rows.map(r => mapOrder(r, false)));
 }
 async function getActiveKitchenAndScheduledOrders() {
-  const rows = await getDb().all("SELECT * FROM orders WHERE payment_status = 'PAID' AND status IN ('PREPARING', 'SCHEDULED')");
+  const rows = await getDb().all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND status IN ('PREPARING', 'SCHEDULED')");
   return Promise.all(rows.map(r => mapOrder(r, false)));
 }
 async function getDriverActiveOrders() {
-  const rows = await getDb().all("SELECT * FROM orders WHERE payment_status = 'PAID' AND status IN ('PREPARING', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY') ORDER BY created_at DESC LIMIT 50");
+  const rows = await getDb().all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND status IN ('PREPARING', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY') ORDER BY created_at DESC LIMIT 50");
   return Promise.all(rows.map(r => mapOrder(r, false)));
 }
 
@@ -1008,7 +1009,7 @@ async function getTodayStats() {
   const todayPrefix = new Date().toISOString().slice(0, 10);
   const row = await getDb().get(`
     SELECT COUNT(*) as count, COALESCE(SUM(total), 0) as revenue
-    FROM orders WHERE payment_status = 'PAID' AND created_at LIKE ?
+    FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND created_at LIKE ?
   `, [todayPrefix + '%']);
   const count = Number(row?.count || 0);
   const revenue = Number(row?.revenue || 0);

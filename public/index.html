@@ -415,13 +415,17 @@
 
         <hr style="border-color:var(--border);margin:18px 0;" />
         <h4 style="margin-bottom:6px;font-size:15px;">Compte de réception de l’argent (Revolut / Stripe)</h4>
-        <label>Mode d’encaissement actif</label>
+        <label>Mode d’encaissement en ligne</label>
         <select id="asPayProvider" onchange="togglePayProviderFields()" oninput="togglePayProviderFields()">
           <option value="test">Mode Test gratuit (0 € prélevé)</option>
           <option value="revolut_me">Mon compte Revolut (Revtag @... et/ou IBAN Revolut)</option>
           <option value="revolut_merchant">Revolut Business (API Merchant — Apple Pay / Visa / Revolut Pay)</option>
           <option value="stripe">Stripe Checkout (virement automatique sur votre IBAN Revolut)</option>
         </select>
+        <div class="toggle-row" style="margin-top:6px;">
+          <span>Autoriser le paiement en espèces à la livraison</span>
+          <label class="switch"><input id="asAllowCash" type="checkbox" checked /><span class="slider"></span></label>
+        </div>
 
         <div id="payBox-revolut_me" style="display:none;background:var(--surface-2);padding:14px;border-radius:12px;margin-top:10px;border:1px solid var(--border);">
           <label style="margin-top:0;">Nom du titulaire / Boutique sur Revolut</label>
@@ -777,10 +781,19 @@
         <input id="coSchedInput" type="datetime-local" />
       </div>
       <label>Moyen de paiement</label>
-      <div class="pay-grid">
+      <div class="pay-grid" style="grid-template-columns:repeat(2,1fr);">
         <div class="pay-opt active" data-pm="apple_pay" onclick="pickPay(this)">Apple Pay</div>
         <div class="pay-opt" data-pm="visa" onclick="pickPay(this)">Carte / Visa</div>
         <div class="pay-opt" data-pm="revolut" onclick="pickPay(this)">Revolut</div>
+        <div class="pay-opt" id="payOptCash" data-pm="cash" onclick="pickPay(this)">Espèces</div>
+      </div>
+      <div id="cashChangeWrap" style="display:none;background:var(--surface-2);padding:10px 12px;border-radius:10px;margin-bottom:12px;">
+        <label style="margin-top:0;">Monnaie à prévoir par le livreur (optionnel)</label>
+        <select id="coCashChange">
+          <option value="">Compte exact</option>
+          <option value="billet de 20 €">Je paie avec un billet de 20 €</option>
+          <option value="billet de 50 €">Je paie avec un billet de 50 €</option>
+        </select>
       </div>
       <div style="background:var(--surface-2);border-radius:12px;padding:12px;font-size:13px;margin-bottom:12px;">
         <div style="display:flex;justify-content:space-between;"><span>Sous-total</span><span id="coSub"></span></div>
@@ -868,6 +881,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=5"></script>
+  <script src="/app.js?v=6"></script>
 </body>
 </html>

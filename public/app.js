@@ -970,14 +970,25 @@ function openCheckoutModal() {
       <button class="btn btn-soft btn-sm" onclick="closeModal('checkoutModal');openAuthModal();">Modifier</button>
     </div>`;
   setSchedMode(store && !store.isOpen ? 'later' : 'now');
+  const cashOpt = document.getElementById('payOptCash');
+  if (cashOpt) cashOpt.style.display = store?.allowCashPayment === false ? 'none' : 'block';
+  updatePayHintUI();
+  renderCheckoutList();
+  document.getElementById('checkoutModal').classList.add('open');
+}
+
+function updatePayHintUI() {
+  const cw = document.getElementById('cashChangeWrap');
+  if (cw) cw.style.display = payMethod === 'cash' ? 'block' : 'none';
+  const btn = document.getElementById('coPayBtn');
+  if (btn) btn.textContent = payMethod === 'cash' ? 'Commander (paiement en espèces)' : 'Payer et commander';
   const prov = store?.paymentProvider || 'test';
   document.getElementById('coPayHint').textContent =
-    prov === 'revolut_merchant' ? 'Paiement sécurisé Revolut Business (Apple Pay, Visa, Revolut Pay)'
+    payMethod === 'cash' ? 'Vous réglerez directement en espèces au livreur lors de la livraison.'
+    : prov === 'revolut_merchant' ? 'Paiement sécurisé Revolut Business (Apple Pay, Visa, Revolut Pay)'
     : prov === 'revolut_me' ? (store.revolutMeTag ? `Paiement vers le compte Revolut @${store.revolutMeTag}` : 'Paiement par virement vers le compte Revolut du restaurant')
     : prov === 'stripe' ? 'Paiement sécurisé Stripe (Apple Pay, Visa, Mastercard)'
     : 'Mode Test actif (0 € débité) — configurez Revolut ou Stripe dans les réglages pour encaisser.';
-  renderCheckoutList();
-  document.getElementById('checkoutModal').classList.add('open');
 }
 
 function renderCheckoutList() {
@@ -1018,6 +1029,7 @@ function pickPay(el) {
   document.querySelectorAll('.pay-opt').forEach(e => e.classList.remove('active'));
   el.classList.add('active');
   payMethod = el.dataset.pm;
+  updatePayHintUI();
 }
 
 async function submitCheckout() {
@@ -1032,7 +1044,8 @@ async function submitCheckout() {
         items: cart,
         generalNotes: document.getElementById('coNotes').value.trim(),
         scheduledFor,
-        paymentMethod: payMethod
+        paymentMethod: payMethod,
+        cashChangeFor: payMethod === 'cash' ? (document.getElementById('coCashChange')?.value || '') : ''
       })
     });
     if (res.checkoutUrl) {
@@ -1062,7 +1075,7 @@ async function submitCheckout() {
   } catch (err) {
     document.getElementById('coErr').textContent = err.message;
   } finally {
-    btn.disabled = false; btn.textContent = 'Payer et commander';
+    btn.disabled = false; updatePayHintUI();
   }
 }
 
@@ -1511,7 +1524,7 @@ function renderAdminOrders() {
         <div style="background:var(--surface-2);border-radius:10px;padding:10px;font-size:13px;">
           ${o.items.map(it => `<div style="margin-bottom:5px;"><strong>${it.qty}x ${esc(it.name)}</strong> (${euro(it.price * it.qty)})${it.instructions ? `<div style="color:var(--amber);font-size:11.5px;font-weight:600;">${esc(it.instructions)}</div>` : ''}</div>`).join('')}
           <div style="border-top:1px solid var(--border);margin-top:6px;padding-top:6px;display:flex;justify-content:space-between;font-weight:700;">
-            <span>Total (${esc(o.paymentMethod)})</span><span style="color:var(--brand-dark);">${euro(o.total)}</span>
+            <span>${o.paymentStatus === 'CASH_ON_DELIVERY' ? 'À encaisser en espèces' : `Total (${esc(o.paymentMethod)})`}</span><span style="color:${o.paymentStatus === 'CASH_ON_DELIVERY' ? 'var(--amber)' : 'var(--brand-dark)'};">${euro(o.total)}</span>
           </div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -2007,6 +2020,8 @@ function fillAdminSettings() {
   updateBrowserNotifState();
 
   document.getElementById('asPayProvider').value = adminStore.paymentProvider || 'test';
+  const ac = document.getElementById('asAllowCash');
+  if (ac) ac.checked = adminStore.allowCashPayment !== false;
   document.getElementById('asRevName').value = adminStore.revolutAccountName || 'Original’s Metz';
   document.getElementById('asRevTag').value = adminStore.revolutMeTag || '';
   document.getElementById('asRevIban').value = adminStore.revolutIban || '';
@@ -2042,6 +2057,7 @@ async function adminSaveSettings() {
           telegramChatId: document.getElementById('asTgChatId').value.trim()
         },
         paymentProvider: document.getElementById('asPayProvider').value,
+        allowCashPayment: document.getElementById('asAllowCash')?.checked !== false,
         revolutAccountName: document.getElementById('asRevName').value.trim(),
         revolutMeTag: document.getElementById('asRevTag').value.trim(),
         revolutIban: document.getElementById('asRevIban').value.trim(),
@@ -2152,7 +2168,7 @@ function renderDriverActiveOrder() {
     <div><strong>Client :</strong> ${esc(o.customerName)} (${esc(o.customerPhone)})</div>
     <div><strong>Adresse :</strong> ${esc(o.address)} ${o.addressDetails ? '• ' + esc(o.addressDetails) : ''}</div>
     ${o.generalNotes ? `<div style="color:var(--amber);font-weight:600;">Note : ${esc(o.generalNotes)}</div>` : ''}
-    <div style="margin-top:6px;font-size:12px;color:var(--muted);">${o.items.map(i => `${i.qty}x ${esc(i.name)}`).join(', ')} • <strong>${euro(o.total)}</strong></div>
+    <div style="margin-top:6px;font-size:12px;color:var(--muted);">${o.items.map(i => `${i.qty}x ${esc(i.name)}`).join(', ')} • <strong style="color:${o.paymentStatus === 'CASH_ON_DELIVERY' ? 'var(--amber)' : 'inherit'};">${euro(o.total)}${o.paymentStatus === 'CASH_ON_DELIVERY' ? ' — À ENCAISSER EN ESPÈCES' : ' (PAYÉ)'}</strong></div>
   `;
   document.getElementById('drvWazeBtn').href = (o.clientLat && o.clientLng)
     ? `https://waze.com/ul?ll=${o.clientLat},${o.clientLng}&navigate=yes`
