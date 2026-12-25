@@ -545,34 +545,42 @@ function computePostPaymentStatus(store, order) {
   return (schedMs && schedMs > Date.now() + prepMs) ? 'SCHEDULED' : 'PREPARING';
 }
 
-async function verifyAndFinalizeSumUpOrder(order, baseUrl) {
+async function verifyAndFinalizeSumUpOrder(order, baseUrl, maxRetries = 1) {
   const store = await db.getStore();
   if (!order || !order.stripeSessionId || !store.sumupApiKey) return null;
   if (order.paymentStatus === 'PAID') return order;
 
-  const r = await fetch(`https://api.sumup.com/v0.1/checkouts/${encodeURIComponent(order.stripeSessionId)}`, {
-    headers: { Authorization: `Bearer ${store.sumupApiKey}` },
-    signal: AbortSignal.timeout(8000)
-  });
-  if (!r.ok) return null;
-  const s = await r.json().catch(() => ({}));
-  const expectedCents = Math.round(Number(order.total) * 100);
-  const actualCents = Math.round(Number(s.amount) * 100);
-  if (String(s.status || '').toUpperCase() !== 'PAID' || String(s.currency || '').toUpperCase() !== 'EUR' || actualCents !== expectedCents) {
-    return null;
-  }
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    const r = await fetch(`https://api.sumup.com/v0.1/checkouts/${encodeURIComponent(order.stripeSessionId)}`, {
+      headers: { Authorization: `Bearer ${store.sumupApiKey}` },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!r.ok) return null;
+    const s = await r.json().catch(() => ({}));
+    const st = String(s.status || '').toUpperCase();
+    const expectedCents = Math.round(Number(order.total) * 100);
+    const actualCents = Math.round(Number(s.amount) * 100);
 
-  const targetStatus = computePostPaymentStatus(store, order);
-  const locked = await db.markOrderPaidAtomic(order.id, targetStatus);
-  if (locked) await dispatchOrderToKitchen(locked, baseUrl);
-  return db.getOrderById(order.id);
+    if (st === 'PAID' && String(s.currency || '').toUpperCase() === 'EUR' && actualCents === expectedCents) {
+      const targetStatus = computePostPaymentStatus(store, order);
+      const locked = await db.markOrderPaidAtomic(order.id, targetStatus);
+      if (locked) await dispatchOrderToKitchen(locked, baseUrl);
+      return db.getOrderById(order.id);
+    }
+    if (st === 'FAILED' || st === 'EXPIRED') return null;
+    // SumUp peut mettre 1 à 3 secondes à passer de PENDING à PAID après 3D Secure
+    if (attempt < maxRetries - 1) {
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+  }
+  return null;
 }
 
 app.get('/api/sumup/success', async (req, res) => {
   try {
     const order = await db.getOrderById(req.query.order_id);
     if (!order) return res.redirect('/?payment=unpaid');
-    const verified = await verifyAndFinalizeSumUpOrder(order, await getBaseUrl(req));
+    const verified = await verifyAndFinalizeSumUpOrder(order, await getBaseUrl(req), 4);
     if (!verified || verified.paymentStatus !== 'PAID') {
       return res.redirect('/?payment=unpaid');
     }
@@ -957,17 +965,114 @@ app.post('/api/admin/orders/:id/accept', requirePerm('canManageOrders'), async (
   res.json({ order: fresh, printResult });
 });
 
-// Refus manuel par le restaurateur
+// Remboursement automatique SumUp / Stripe si le restaurateur refuse une commande déjà payée en ligne
+async function tryAutoRefundOrder(order) {
+  if (!order || order.paymentStatus !== 'PAID' || !order.stripeSessionId) {
+    return { attempted: false, ok: false, message: '' };
+  }
+  const store = await db.getStore();
+  // Remboursement SumUp réel
+  if (String(order.paymentMethod || '').toLowerCase().startsWith('sumup') && store.sumupApiKey) {
+    try {
+      const ckRes = await fetch(`https://api.sumup.com/v0.1/checkouts/${encodeURIComponent(order.stripeSessionId)}`, {
+        headers: { Authorization: `Bearer ${store.sumupApiKey}` },
+        signal: AbortSignal.timeout(8000)
+      });
+      const ck = await ckRes.json().catch(() => ({}));
+      const txnId = ck.transaction_id || ck.transactions?.find(t => String(t.status || '').toUpperCase() === 'SUCCESSFUL')?.id || ck.transactions?.[0]?.id;
+      if (!txnId) {
+        return { attempted: true, ok: false, message: 'ID transaction SumUp introuvable — vérifiez et remboursez dans votre app SumUp.' };
+      }
+      const refRes = await fetch(`https://api.sumup.com/v0.1/me/refund/${encodeURIComponent(txnId)}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${store.sumupApiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount: Number(order.total.toFixed(2)) }),
+        signal: AbortSignal.timeout(8000)
+      });
+      if (refRes.ok || refRes.status === 204) {
+        return { attempted: true, ok: true, message: `Client remboursé automatiquement (${order.total.toFixed(2)} €) via SumUp.` };
+      }
+      const errBody = await refRes.json().catch(() => ({}));
+      return { attempted: true, ok: false, message: `Remboursement auto SumUp non effectué (${errBody.message || refRes.status}) — remboursez depuis votre app SumUp.` };
+    } catch {
+      return { attempted: true, ok: false, message: 'Erreur réseau remboursement SumUp — remboursez le client depuis votre app SumUp.' };
+    }
+  }
+  // Remboursement Stripe réel
+  if (String(order.stripeSessionId).startsWith('cs_') && store.stripeSecretKey) {
+    try {
+      const sRes = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(order.stripeSessionId)}`, {
+        headers: { Authorization: `Bearer ${store.stripeSecretKey}` },
+        signal: AbortSignal.timeout(8000)
+      });
+      const sess = await sRes.json().catch(() => ({}));
+      if (!sess.payment_intent) {
+        return { attempted: true, ok: false, message: 'PaymentIntent Stripe introuvable — remboursez depuis votre tableau de bord Stripe.' };
+      }
+      const p = new URLSearchParams();
+      p.append('payment_intent', String(sess.payment_intent));
+      const rRes = await fetch('https://api.stripe.com/v1/refunds', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${store.stripeSecretKey}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: p.toString(),
+        signal: AbortSignal.timeout(8000)
+      });
+      if (rRes.ok) {
+        return { attempted: true, ok: true, message: `Client remboursé automatiquement (${order.total.toFixed(2)} €) via Stripe.` };
+      }
+      return { attempted: true, ok: false, message: 'Remboursement auto Stripe échoué — remboursez depuis votre dashboard Stripe.' };
+    } catch {
+      return { attempted: true, ok: false, message: 'Erreur réseau remboursement Stripe — remboursez depuis votre dashboard Stripe.' };
+    }
+  }
+  return { attempted: false, ok: false, message: '' };
+}
+
+// Refus manuel par le restaurateur (+ remboursement auto si payée en ligne sur SumUp / Stripe)
 app.post('/api/admin/orders/:id/reject', requirePerm('canManageOrders'), async (req, res) => {
   const order = await db.getOrderById(req.params.id);
   if (!order) return res.status(404).json({ error: 'Commande introuvable.' });
   const rejected = await db.rejectOrderAtomic(order.id);
   if (!rejected) return res.status(400).json({ error: 'Cette commande ne peut plus être refusée.' });
+  const refund = await tryAutoRefundOrder(order);
   const enriched = await enrichOrderWithQr(rejected, await getBaseUrl(req));
-  realtime.emit(`order:${rejected.id}`, 'order_rejected', { order: enriched });
+  realtime.emit(`order:${rejected.id}`, 'order_rejected', { order: enriched, refund });
   realtime.emit(`order:${rejected.id}`, 'order_updated', { order: enriched });
   realtime.emit('admin', 'order_updated', { order: rejected, stats: await db.getTodayStats() });
-  res.json({ order: rejected });
+  res.json({ order: rejected, refund });
+});
+
+// Test en direct de la connexion réelle à l'API SumUp avant de prendre de l'argent réel
+app.post('/api/admin/payments/test-sumup', requirePerm('canManageStore'), async (req, res) => {
+  try {
+    const store = await db.getStore();
+    if (!store.sumupApiKey || !store.sumupMerchantCode) {
+      return res.status(400).json({ error: 'Enregistrez d’abord votre Code Marchand et votre Clé API SumUp (sup_sk_...), puis cliquez sur Tester.' });
+    }
+    const r = await fetch('https://api.sumup.com/v0.1/me', {
+      headers: { Authorization: `Bearer ${store.sumupApiKey}` },
+      signal: AbortSignal.timeout(8000)
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      return res.status(400).json({ error: `Clé API SumUp refusée par SumUp (${r.status}) : ${data.message || data.error_message || 'vérifiez votre clé sup_sk_...'}` });
+    }
+    const realCode = data.merchant_profile?.merchant_code || '';
+    const companyName = data.merchant_profile?.company_name || data.account?.username || 'Compte SumUp';
+    if (realCode && realCode.toUpperCase() !== store.sumupMerchantCode.toUpperCase()) {
+      return res.status(400).json({
+        error: `Clé API valide (${companyName}), mais votre Code Marchand SumUp réel est "${realCode}" (et non "${store.sumupMerchantCode}"). Corrigez-le et enregistrez.`
+      });
+    }
+    res.json({
+      ok: true,
+      companyName,
+      merchantCode: realCode || store.sumupMerchantCode,
+      message: `Connexion SumUp confirmée en direct (${companyName} — ${realCode || store.sumupMerchantCode}). Prêt pour encaisser !`
+    });
+  } catch (err) {
+    res.status(400).json({ error: 'Impossible de joindre api.sumup.com : ' + err.message });
+  }
 });
 
 app.post('/api/admin/orders/:id/confirm-payment', requirePerm('canManageOrders'), async (req, res) => {
