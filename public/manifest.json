@@ -1,21 +1,15 @@
 {
-  "id": "/",
-  "name": "Original’s — Commande WS",
-  "short_name": "Original’s",
-  "description": "Commandez vos burgers, toastys et bowls Original’s en direct avec suivi GPS temps réel.",
-  "start_url": "/?source=pwa",
+  "name": "WS — Commande directe multi-restaurants",
+  "short_name": "WS",
+  "description": "WS — Choisissez votre restaurant, commandez en direct et suivez votre livraison GPS.",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "display_override": ["standalone", "minimal-ui"],
-  "background_color": "#0a0d14",
-  "theme_color": "#0a0d14",
   "orientation": "portrait",
+  "background_color": "#111215",
+  "theme_color": "#111215",
   "lang": "fr",
-  "categories": ["food", "shopping"],
   "icons": [
-    { "src": "/images/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "/images/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
-    { "src": "/images/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "/images/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "/images/ws-logo.jpg", "sizes": "512x512", "type": "image/jpeg", "purpose": "any maskable" }
   ]
 }

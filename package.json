@@ -1,7 +1,7 @@
 {
-  "name": "ws-originals-platform",
-  "version": "2.0.0",
-  "description": "Plateforme complète de commande en ligne WS — Original's (Espace Client, Espace Restaurateur avec alertes sonores & impression auto, Espace Livreur GPS & Chat).",
+  "name": "ws-platform-v3",
+  "version": "3.0.0",
+  "description": "WS V3 — Plateforme multi-restaurants (jusqu'à 5), vérification email 6 chiffres, gestion centralisée, flotte GPS & comptabilité avancée (Ticket commun + Ticket Z).",
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js"
@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "express": "^4.21.2",
+    "nodemailer": "^6.10.1",
     "pg": "8.23.1",
     "qrcode": "^1.5.4",
     "uuid": "^11.1.0"

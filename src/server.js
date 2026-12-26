@@ -10,9 +10,10 @@ const security = require('./security');
 const notifier = require('./notifier');
 const v2Catalog = require('./v2Catalog');
 const dispatchEngine = require('./dispatchEngine');
+const mailer = require('./mailer');
 
 const app = express();
-const DEFAULT_PORT = Number(process.env.PORT) || 3200;
+const DEFAULT_PORT = Number(process.env.PORT) || 3300;
 const UPLOADS_DIR = path.join(__dirname, '..', 'public', 'uploads');
 try { if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true }); } catch {}
 
@@ -392,31 +393,33 @@ app.get('/api/geo/search', async (req, res) => {
   res.json(geo);
 });
 
-// --- BOOTSTRAP UNIFIÉ V2 ---
+// --- BOOTSTRAP UNIFIÉ WS V3 (MULTI-RESTAURANTS) ---
 app.get('/api/bootstrap', async (req, res) => {
   try {
     const user = await db.getUserByToken(getAuthToken(req));
     const isAdmin = user?.role === 'admin';
-    const [store, menu, polls, reviews, myOrders, loyalty] = await Promise.all([
+    const [store, restaurants, menu, polls, reviews, myOrders, loyalty] = await Promise.all([
       db.getPublicStore(),
+      db.getRestaurants(isAdmin),
       db.getMenuWithRatings(isAdmin),
       db.getPolls(user?.id || null, isAdmin),
       isAdmin ? db.getReviews(null) : Promise.resolve([]),
       user ? db.getUserOrders(user.id) : Promise.resolve([]),
       user ? db.getUserLoyalty(user.id) : Promise.resolve(null)
     ]);
-    res.json({ store, menu, polls, reviews, user, myOrders, loyalty, v2Catalog: v2Catalog.getPublicV2Catalog() });
+    res.json({ store, restaurants, menu, polls, reviews, user, myOrders, loyalty, v2Catalog: v2Catalog.getPublicV2Catalog() });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// --- DEVIS PANIER EN DIRECT V2 (Menus, Extras, Zones Metz, Promos, Fidélité) ---
+// --- DEVIS PANIER EN DIRECT V3 (Multi-restaurants, Menus, Extras, Zones, Promos, Fidélité) ---
 app.post('/api/quote', async (req, res) => {
   try {
     const user = await db.getUserByToken(getAuthToken(req));
     const quote = await db.quoteOrder({
       user,
+      restaurantId: req.body.restaurantId || null,
       items: req.body.items || [],
       fulfillmentType: req.body.fulfillmentType || 'delivery',
       promoCode: req.body.promoCode || '',
@@ -434,7 +437,7 @@ app.get('/api/loyalty/me', requireAuth, async (req, res) => {
   res.json(await db.getUserLoyalty(req.user.id));
 });
 
-// --- AUTHENTIFICATION ---
+// --- AUTHENTIFICATION & VÉRIFICATION EMAIL 6 CHIFFRES ---
 app.post('/api/auth/register', security.rateLimit('register', 8, 10 * 60 * 1000), async (req, res) => {
   try {
     let { lat, lng, address } = req.body;
@@ -443,10 +446,17 @@ app.post('/api/auth/register', security.rateLimit('register', 8, 10 * 60 * 1000)
       if (geo) { lat = geo.lat; lng = geo.lng; }
     }
     const created = await db.registerClient({ ...req.body, lat, lng });
+    const store = await db.getStore();
+    const mailRes = await mailer.sendVerificationCodeEmail({
+      to: created.user.email,
+      fullName: created.user.fullName,
+      code: created.verificationCode,
+      store
+    });
     const notif = await db.addAdminNotification({
       type: 'user',
       title: `Nouveau client inscrit : ${created.user.fullName}`,
-      body: `${created.user.phone} • ${created.user.address}`
+      body: `${created.user.email} • ${created.user.phone} • ${created.user.address}`
     });
     realtime.emit('admin', 'user_registered', {
       user: created.user,
@@ -454,7 +464,51 @@ app.post('/api/auth/register', security.rateLimit('register', 8, 10 * 60 * 1000)
       notification: notif,
       unreadNotifications: await db.getUnreadNotificationCount()
     });
-    res.status(201).json(created);
+    res.status(201).json({
+      user: created.user,
+      token: created.token,
+      emailVerification: {
+        required: true,
+        sent: mailRes.sent,
+        mode: mailRes.mode,
+        previewCode: mailRes.previewCode || null,
+        error: mailRes.error || null
+      }
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/verify-email', requireAuth, security.rateLimit('verify_email', 15, 10 * 60 * 1000), async (req, res) => {
+  try {
+    const user = await db.verifyUserEmailCode(req.user.id, req.body.code);
+    realtime.emit('admin', 'users_updated', { users: await db.getAllUsersWithStats() });
+    res.json({ ok: true, user });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/resend-code', requireAuth, security.rateLimit('resend_code', 6, 10 * 60 * 1000), async (req, res) => {
+  try {
+    const { user, verificationCode } = await db.regenerateEmailCode(req.user.id);
+    const store = await db.getStore();
+    const mailRes = await mailer.sendVerificationCodeEmail({
+      to: user.email,
+      fullName: user.fullName,
+      code: verificationCode,
+      store
+    });
+    res.json({
+      ok: true,
+      emailVerification: {
+        sent: mailRes.sent,
+        mode: mailRes.mode,
+        previewCode: mailRes.previewCode || null,
+        error: mailRes.error || null
+      }
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -498,7 +552,7 @@ app.get('/api/reviews/:itemId', requireRole('admin'), async (req, res) => {
 
 app.post('/api/reviews', requireAuth, requirePerm('canReview'), security.rateLimit('reviews', 10, 60 * 60 * 1000), async (req, res) => {
   try {
-    const review = await db.addReview({ menuItemId: req.body.menuItemId || null, user: req.user, rating: req.body.rating, comment: req.body.comment });
+    const review = await db.addReview({ restaurantId: req.body.restaurantId || null, menuItemId: req.body.menuItemId || null, user: req.user, rating: req.body.rating, comment: req.body.comment });
     const allAdminReviews = await db.getReviews(null);
     const fullRev = allAdminReviews.find(r => r.id === review.id) || review;
     const notif = await db.addAdminNotification({
@@ -524,15 +578,24 @@ app.post('/api/polls/:id/vote', requireAuth, requirePerm('canReview'), async (re
   } catch (err) { res.status(400).json({ error: err.message }); }
 });
 
-// --- PAIEMENT & COMMANDE V2 (Menus, Extras, Click & Collect, Zones Metz, Promos, Fidélité, Espèces, Revolut, Stripe) ---
+// --- PAIEMENT & COMMANDE WS V3 (Multi-restaurants + Sécurité email vérifié) ---
 app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.inspectCheckoutAntiCheat, async (req, res) => {
   try {
-    const { items, generalNotes, scheduledFor, paymentMethod, fulfillmentType = 'delivery', promoCode = '', loyaltyRewardId = '' } = req.body;
+    const { restaurantId = null, items, generalNotes, scheduledFor, paymentMethod, fulfillmentType = 'delivery', promoCode = '', loyaltyRewardId = '' } = req.body;
     const store = await db.getStore();
     const baseUrl = await getBaseUrl(req);
 
-    if (!store.isOpen && !scheduledFor) {
-      return res.status(400).json({ error: 'La boutique est fermée pour les commandes immédiates. Planifiez votre commande en avance !' });
+    if (req.user.role === 'client' && store.requireEmailVerification !== false && !req.user.emailVerified) {
+      return res.status(403).json({
+        error: 'Sécurité compte : saisissez d’abord le code à 6 chiffres reçu par email avant de commander.',
+        requireEmailVerification: true
+      });
+    }
+
+    const targetRest = await db.getRestaurantById(restaurantId || db.DEFAULT_RESTAURANT_ID);
+    if (!targetRest) return res.status(404).json({ error: 'Restaurant introuvable.' });
+    if (!targetRest.isOpen && !scheduledFor) {
+      return res.status(400).json({ error: `${targetRest.name} est fermé pour les commandes immédiates. Planifiez votre commande en avance !` });
     }
     if (scheduledFor) {
       const target = new Date(scheduledFor).getTime();
@@ -552,7 +615,7 @@ app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.
     }
 
     const commonOpts = {
-      user: req.user, items, generalNotes, scheduledFor,
+      user: req.user, restaurantId: targetRest.id, items, generalNotes, scheduledFor,
       fulfillmentType, promoCode, loyaltyRewardId, clientLat, clientLng
     };
 
@@ -1014,26 +1077,93 @@ app.post('/api/driver/complete/:clientQrToken', requireRole('driver', 'admin'), 
   res.json({ order: enriched });
 });
 
-// --- ESPACE ADMINSHOP V2 ---
+// --- ESPACE ADMIN WS V3 (MULTI-RESTAURANTS + COMPTA AVANCÉE + TICKET COMMUN) ---
 app.get('/api/admin/state', requireRole('admin'), async (req, res) => {
   try {
-    const [store, menu, orders, users, polls, reviews, notifications, unreadNotifications, stats, promos, analytics, fleet] = await Promise.all([
+    const restFilter = req.query.restaurantId || 'all';
+    const [store, restaurants, menu, orders, users, polls, reviews, notifications, unreadNotifications, stats, promos, analytics, fleet, commonTickets] = await Promise.all([
       db.getSafeAdminStore(),
+      db.getRestaurants(true),
       db.getMenuWithRatings(true),
-      db.getRecentPaidOrders(100),
+      db.getRecentPaidOrders(150, restFilter),
       db.getAllUsersWithStats(),
       db.getPolls(req.user.id, true),
       db.getReviews(null),
       db.getAdminNotifications(60),
       db.getUnreadNotificationCount(),
-      db.getTodayStats(),
+      db.getTodayStats(restFilter),
       db.getPromoCodes(),
-      db.getAdvancedAnalytics('service'),
-      computeFleetSnapshot()
+      db.getAdvancedAnalytics({ period: 'service', restaurantId: restFilter }),
+      computeFleetSnapshot(),
+      db.getCommonTickets(40)
     ]);
-    res.json({ store, menu, orders, users, polls, reviews, notifications, unreadNotifications, stats, promos, analytics, fleet, security: security.getSecurityReport() });
+    res.json({
+      store, restaurants, maxRestaurants: db.MAX_RESTAURANTS, menu, orders, users, polls, reviews,
+      notifications, unreadNotifications, stats, promos, analytics, fleet, commonTickets,
+      security: security.getSecurityReport()
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// CRUD Restaurants (jusqu'à 5 restaurants gérés par l'admin unique)
+app.get('/api/admin/restaurants', requireRole('admin'), async (req, res) => {
+  res.json({ restaurants: await db.getRestaurants(true), maxRestaurants: db.MAX_RESTAURANTS });
+});
+
+app.post('/api/admin/restaurants', requirePerm('canManageStore'), async (req, res) => {
+  try {
+    const created = await db.createRestaurant(req.body);
+    const [allAdmin, allPub] = await Promise.all([db.getRestaurants(true), db.getRestaurants(false)]);
+    realtime.emit('public', 'restaurants_updated', { restaurants: allPub });
+    realtime.emit('admin', 'restaurants_updated', { restaurants: allAdmin });
+    res.status(201).json({ restaurant: created, restaurants: allAdmin, maxRestaurants: db.MAX_RESTAURANTS });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/admin/restaurants/:id', requirePerm('canManageStore'), async (req, res) => {
+  try {
+    const updated = await db.updateRestaurant(req.params.id, req.body);
+    const [allAdmin, allPub] = await Promise.all([db.getRestaurants(true), db.getRestaurants(false)]);
+    realtime.emit('public', 'restaurants_updated', { restaurants: allPub });
+    realtime.emit('admin', 'restaurants_updated', { restaurants: allAdmin });
+    res.json({ restaurant: updated, restaurants: allAdmin });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/admin/restaurants/:id', requirePerm('canManageStore'), async (req, res) => {
+  try {
+    await db.deleteRestaurant(req.params.id);
+    const [allAdmin, allPub, pubMenu, adminMenu] = await Promise.all([
+      db.getRestaurants(true), db.getRestaurants(false),
+      db.getMenuWithRatings(false), db.getMenuWithRatings(true)
+    ]);
+    realtime.emit('public', 'restaurants_updated', { restaurants: allPub });
+    realtime.emit('admin', 'restaurants_updated', { restaurants: allAdmin });
+    realtime.emit('public', 'menu_updated', { menu: pubMenu });
+    realtime.emit('admin', 'menu_updated', { menu: adminMenu });
+    res.json({ deleted: true, restaurants: allAdmin, menu: adminMenu });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Test de connexion SMTP / Resend pour l'envoi des codes de vérification client
+app.post('/api/admin/email/test', requirePerm('canManageStore'), async (req, res) => {
+  try {
+    const to = String(req.body?.to || '').trim();
+    if (!to || !to.includes('@')) return res.status(400).json({ error: 'Indiquez une adresse email de destination pour le test.' });
+    const store = await db.getStore();
+    const result = await mailer.testEmailConnection({ to, store });
+    if (!result.ok) return res.status(400).json({ error: result.message });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
   }
 });
 
@@ -1121,30 +1251,150 @@ app.post('/api/admin/users/:id/loyalty', requirePerm('canManageUsers'), async (r
   } catch (err) { res.status(400).json({ error: err.message }); }
 });
 
-// Statistiques avancées, Clôture de Service (Ticket Z) & Export Comptabilité CSV (Excel FR)
+// Statistiques avancées multi-restaurants, Tickets de caisse communs, Ticket Z & Export CSV
 app.get('/api/admin/analytics', requireRole('admin'), async (req, res) => {
-  res.json(await db.getAdvancedAnalytics(req.query.days ?? 'service'));
+  res.json(await db.getAdvancedAnalytics({
+    period: req.query.days ?? 'service',
+    restaurantId: req.query.restaurantId || 'all',
+    fromDate: req.query.fromDate || null,
+    toDate: req.query.toDate || null
+  }));
 });
 
 app.post('/api/admin/service/start-new', requirePerm('canManageOrders'), async (req, res) => {
   try {
-    const shift = await db.startNewServiceShift();
-    const [stats, analytics, store] = await Promise.all([
-      db.getTodayStats(),
-      db.getAdvancedAnalytics('service'),
-      db.getSafeAdminStore()
+    const restId = req.body?.restaurantId || 'all';
+    const shift = await db.startNewServiceShift(restId);
+    const [stats, analytics, store, restaurants] = await Promise.all([
+      db.getTodayStats(restId),
+      db.getAdvancedAnalytics({ period: 'service', restaurantId: restId }),
+      db.getSafeAdminStore(),
+      db.getRestaurants(true)
     ]);
     realtime.emit('admin', 'store_updated', { store });
-    res.json({ ok: true, ...shift, stats, analytics, store });
+    res.json({ ok: true, ...shift, stats, analytics, store, restaurants });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
 });
 
+// TICKET DE CAISSE COMMUN (multi-restaurants consolidé + lignes optionnelles + historique)
+app.get('/api/admin/accounting/common-tickets', requireRole('admin'), async (req, res) => {
+  res.json({ commonTickets: await db.getCommonTickets(50) });
+});
+
+app.post('/api/admin/accounting/common-tickets', requirePerm('canManageOrders'), async (req, res) => {
+  try {
+    const ticket = await db.createCommonTicket({
+      title: req.body?.title,
+      period: req.body?.period || 'service',
+      fromDate: req.body?.fromDate || null,
+      toDate: req.body?.toDate || null,
+      restaurantIds: req.body?.restaurantIds || ['all'],
+      extraLines: req.body?.extraLines || [],
+      vatRate: req.body?.vatRate ?? 10,
+      notes: req.body?.notes || '',
+      createdBy: req.user?.fullName || 'ADMINSHOP'
+    });
+    res.status(201).json({ ticket, commonTickets: await db.getCommonTickets(50) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/admin/accounting/common-tickets/:id', requirePerm('canManageOrders'), async (req, res) => {
+  await db.deleteCommonTicket(req.params.id);
+  res.json({ deleted: true, commonTickets: await db.getCommonTickets(50) });
+});
+
+app.get('/api/admin/accounting/common-tickets/:id/print', requireRole('admin'), async (req, res) => {
+  const tk = await db.getCommonTicketById(req.params.id);
+  if (!tk) return res.status(404).send('Ticket commun introuvable.');
+  const ht = tk.vatRate > 0 ? Number((tk.totalTtc / (1 + tk.vatRate / 100)).toFixed(2)) : tk.totalTtc;
+  const restRows = (tk.restaurantBreakdown || []).length
+    ? tk.restaurantBreakdown.map(r => `
+        <tr>
+          <td><strong>${escapeHtml(r.restaurantName)}</strong><div style="font-size:10px;color:#444;">${r.ordersCount} cmd • Prod ${r.netProductRevenue.toFixed(2)} € + Livr ${r.deliveryFees.toFixed(2)} €</div></td>
+          <td class="r">${r.totalRevenue.toFixed(2)} €</td>
+        </tr>`).join('')
+    : '<tr><td colspan="2" style="color:#555;">Aucune commande sur cette sélection.</td></tr>';
+  const extraRows = (tk.extraLines || []).length
+    ? tk.extraLines.map(l => `<tr><td>${escapeHtml(l.label)}</td><td class="r">${l.amount >= 0 ? '+' : ''}${l.amount.toFixed(2)} €</td></tr>`).join('')
+    : '';
+
+  res.send(`<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8" /><title>${escapeHtml(tk.ticketNumber)} — Ticket de caisse commun WS</title>
+  <style>
+    * { box-sizing:border-box; margin:0; padding:0; }
+    body { font-family:'Courier New',Courier,monospace; background:#e5e7eb; padding:18px; display:flex; justify-content:center; }
+    .ticket { width:84mm; background:#fff; color:#000; padding:15px; box-shadow:0 8px 28px rgba(0,0,0,0.18); }
+    .head { text-align:center; border-bottom:2px solid #000; padding-bottom:10px; margin-bottom:10px; }
+    .ws { font-size:30px; font-weight:900; letter-spacing:6px; background:#111215; color:#f3e7d3; display:inline-block; padding:4px 16px; border-radius:4px; }
+    .sec { border-top:1px dashed #000; padding:8px 0; margin-top:6px; font-size:12px; }
+    .sec-title { font-weight:900; text-transform:uppercase; margin-bottom:6px; font-size:11px; letter-spacing:0.5px; }
+    .row { display:flex; justify-content:space-between; margin:3px 0; }
+    .row.big { font-size:15.5px; font-weight:900; border-top:2px solid #000; padding-top:7px; margin-top:7px; }
+    table { width:100%; border-collapse:collapse; font-size:11.5px; }
+    td { padding:4px 0; vertical-align:top; }
+    .r { text-align:right; font-weight:700; white-space:nowrap; }
+    .no-print { text-align:center; margin-top:14px; }
+    .btn { background:#111215; color:#fff; border:none; padding:9px 16px; border-radius:6px; cursor:pointer; font-family:sans-serif; font-weight:700; }
+    @media print { body { background:#fff; padding:0; } .ticket { box-shadow:none; width:100%; } .no-print { display:none; } }
+  </style></head><body><div class="ticket">
+    <div class="head">
+      <div class="ws">WS</div>
+      <div style="font-weight:900;margin-top:6px;">TICKET DE CAISSE COMMUN</div>
+      <div style="font-size:12px;font-weight:700;margin-top:2px;">${escapeHtml(tk.ticketNumber)}</div>
+      <div style="font-size:11px;margin-top:3px;">${escapeHtml(tk.title)}</div>
+      <div style="font-size:10px;margin-top:3px;">Période : ${escapeHtml(tk.periodLabel)}</div>
+      <div style="font-size:10px;">Édité le ${escapeHtml(new Date(tk.createdAt).toLocaleString('fr-FR'))}</div>
+    </div>
+
+    <div class="sec" style="border-top:none;padding-top:0;">
+      <div class="sec-title">Détail par restaurant</div>
+      <table><tbody>${restRows}</tbody></table>
+    </div>
+
+    ${extraRows ? `<div class="sec"><div class="sec-title">Lignes additionnelles</div><table><tbody>${extraRows}</tbody></table></div>` : ''}
+
+    <div class="sec">
+      <div class="sec-title">Consolidation financière</div>
+      <div class="row"><span>Total commandes</span><strong>${tk.ordersCount}</strong></div>
+      <div class="row"><span>Net produits (hors livr.)</span><strong>${tk.netProducts.toFixed(2)} €</strong></div>
+      <div class="row"><span>Frais de livraison</span><span>+${tk.deliveryFees.toFixed(2)} €</span></div>
+      <div class="row"><span>Remises accordées</span><span>-${tk.discounts.toFixed(2)} €</span></div>
+      <div class="row big"><span>TOTAL COMMUN TTC</span><span>${tk.totalTtc.toFixed(2)} €</span></div>
+    </div>
+
+    <div class="sec">
+      <div class="sec-title">TVA (${tk.vatRate}%)</div>
+      <div class="row"><span>Montant HT</span><span>${ht.toFixed(2)} €</span></div>
+      <div class="row"><span>TVA collectée</span><span>${tk.vatAmount.toFixed(2)} €</span></div>
+    </div>
+
+    <div class="sec">
+      <div class="sec-title">Ventilation des encaissements</div>
+      <div class="row"><span>Espèces</span><strong>${tk.cashTotal.toFixed(2)} €</strong></div>
+      <div class="row"><span>CB / Apple Pay / SumUp</span><strong>${tk.onlineTotal.toFixed(2)} €</strong></div>
+      <div class="row"><span>Virements RIB</span><strong>${tk.ribTotal.toFixed(2)} €</strong></div>
+    </div>
+
+    ${tk.notes ? `<div class="sec"><div class="sec-title">Notes</div><div style="font-size:11px;">${escapeHtml(tk.notes)}</div></div>` : ''}
+
+    <div class="no-print"><button class="btn" onclick="window.print()">Imprimer / PDF</button></div>
+  </div></body></html>`);
+});
+
+// TICKET Z DU SERVICE DE LA JOURNÉE (par restaurant ou consolidé)
 app.get('/api/admin/service/ticket-z', requireRole('admin'), async (req, res) => {
   const period = req.query.days || 'service';
-  const [store, a] = await Promise.all([db.getStore(), db.getAdvancedAnalytics(period)]);
+  const restaurantId = req.query.restaurantId || 'all';
+  const [store, restObj, a] = await Promise.all([
+    db.getStore(),
+    restaurantId !== 'all' ? db.getRestaurantById(restaurantId) : Promise.resolve(null),
+    db.getAdvancedAnalytics({ period, restaurantId })
+  ]);
   const autoprint = req.query.autoprint === '1';
+  const scopeTitle = restObj ? restObj.name : 'Tous les restaurants WS';
   const driversHtml = (a.driverBreakdown || []).length
     ? a.driverBreakdown.map(d => `
         <tr>
@@ -1152,14 +1402,17 @@ app.get('/api/admin/service/ticket-z', requireRole('admin'), async (req, res) =>
           <td class="r">${d.cashToHandIn.toFixed(2)} €</td>
         </tr>`).join('')
     : '<tr><td colspan="2" style="color:#555;">Aucune course livreur sur cette période.</td></tr>';
+  const restHtml = (!restObj && (a.restaurantBreakdown || []).length > 1)
+    ? `<div class="sec"><div class="sec-title">Répartition restaurants</div>${a.restaurantBreakdown.map(r => `<div class="row"><span>${escapeHtml(r.restaurantName)} (${r.ordersCount})</span><strong>${r.totalRevenue.toFixed(2)} €</strong></div>`).join('')}</div>`
+    : '';
 
-  res.send(`<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8" /><title>Ticket Z — ${escapeHtml(store.restaurantName)}</title>
+  res.send(`<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8" /><title>Ticket Z Service — ${escapeHtml(scopeTitle)}</title>
   <style>
     * { box-sizing:border-box; margin:0; padding:0; }
     body { font-family:'Courier New',Courier,monospace; background:#e5e7eb; padding:18px; display:flex; justify-content:center; }
     .ticket { width:80mm; background:#fff; color:#000; padding:14px; box-shadow:0 6px 24px rgba(0,0,0,0.16); }
     .head { text-align:center; border-bottom:2px solid #000; padding-bottom:10px; margin-bottom:10px; }
-    .ws { font-size:32px; font-weight:900; letter-spacing:6px; background:#000; color:#fff; display:inline-block; padding:3px 16px; border-radius:4px; }
+    .ws { font-size:30px; font-weight:900; letter-spacing:6px; background:#111215; color:#f3e7d3; display:inline-block; padding:3px 16px; border-radius:4px; }
     .sec { border-top:1px dashed #000; padding:8px 0; margin-top:6px; font-size:12px; }
     .sec-title { font-weight:900; text-transform:uppercase; margin-bottom:5px; font-size:11.5px; }
     .row { display:flex; justify-content:space-between; margin:3px 0; }
@@ -1168,13 +1421,13 @@ app.get('/api/admin/service/ticket-z', requireRole('admin'), async (req, res) =>
     td { padding:3px 0; }
     .r { text-align:right; font-weight:700; }
     .no-print { text-align:center; margin-top:14px; }
-    .btn { background:#000; color:#fff; border:none; padding:9px 16px; border-radius:6px; cursor:pointer; font-family:sans-serif; font-weight:700; }
+    .btn { background:#111215; color:#fff; border:none; padding:9px 16px; border-radius:6px; cursor:pointer; font-family:sans-serif; font-weight:700; }
     @media print { body { background:#fff; padding:0; } .ticket { box-shadow:none; width:100%; } .no-print { display:none; } }
   </style></head><body><div class="ticket">
     <div class="head">
       <div class="ws">WS</div>
-      <div style="font-weight:900;margin-top:6px;">TICKET Z — CLÔTURE CAISSE</div>
-      <div style="font-size:11px;margin-top:2px;">${escapeHtml(store.restaurantName)}</div>
+      <div style="font-weight:900;margin-top:6px;">TICKET Z — SERVICE DU JOUR</div>
+      <div style="font-size:11.5px;font-weight:700;margin-top:2px;">${escapeHtml(scopeTitle)}</div>
       <div style="font-size:10.5px;">${escapeHtml(a.periodLabel)}</div>
       <div style="font-size:10px;margin-top:3px;">Édité le ${escapeHtml(new Date().toLocaleString('fr-FR'))}</div>
       ${a.period === 'service' ? `<div style="font-size:10px;">Début service : ${escapeHtml(new Date(a.serviceStartedAt).toLocaleString('fr-FR'))}</div>` : ''}
@@ -1191,6 +1444,8 @@ app.get('/api/admin/service/ticket-z', requireRole('admin'), async (req, res) =>
       <div class="row big"><span>TOTAL TTC (avec livr.)</span><span>${a.totalRevenue.toFixed(2)} €</span></div>
     </div>
 
+    ${restHtml}
+
     <div class="sec">
       <div class="sec-title">Estimation TVA (10%)</div>
       <div class="row"><span>Total HT</span><span>${a.revenueHT10.toFixed(2)} €</span></div>
@@ -1205,11 +1460,12 @@ app.get('/api/admin/service/ticket-z', requireRole('admin'), async (req, res) =>
     </div>
 
     <div class="sec">
-      <div class="sec-title">Canaux</div>
+      <div class="sec-title">Canaux &amp; Temps</div>
       <div class="row"><span>Livraison (${a.deliveryCount})</span><span>${a.deliveryRevenue.toFixed(2)} €</span></div>
       <div class="row"><span>Click &amp; Collect (${a.pickupCount})</span><span>${a.pickupRevenue.toFixed(2)} €</span></div>
       <div class="row"><span>Panier moy. (avec livr.)</span><span>${a.avgBasket.toFixed(2)} €</span></div>
       <div class="row"><span>Panier moy. (hors livr.)</span><span>${a.avgBasketWithoutDelivery.toFixed(2)} €</span></div>
+      ${a.busiestHour ? `<div class="row"><span>Heure de pointe</span><strong>${a.busiestHour.hour} (${a.busiestHour.orders} cmd)</strong></div>` : ''}
     </div>
 
     <div class="sec">
@@ -1218,7 +1474,7 @@ app.get('/api/admin/service/ticket-z', requireRole('admin'), async (req, res) =>
     </div>
 
     <div class="sec" style="text-align:center;font-size:11px;">
-      <strong>Économie vs Uber Eats (30%)</strong><br/>+${a.uberEatsSaved30.toFixed(2)} € conservés en direct
+      <strong>Commande directe WS — 0 % commission</strong>
     </div>
 
     <div class="no-print"><button class="btn" onclick="window.print()">Imprimer / PDF Ticket Z</button></div>
@@ -1227,31 +1483,41 @@ app.get('/api/admin/service/ticket-z', requireRole('admin'), async (req, res) =>
 
 app.get('/api/admin/export/orders.csv', requireRole('admin'), async (req, res) => {
   const days = req.query.days ?? 'service';
-  const orders = await db.getOrdersForExport(days);
+  const restaurantId = req.query.restaurantId || 'all';
+  const orders = await db.getOrdersForExport({
+    period: days, restaurantId,
+    fromDate: req.query.fromDate || null,
+    toDate: req.query.toDate || null
+  });
   const csvEsc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const header = ['Date', 'N° Commande', 'Client', 'Téléphone', 'Type', 'Zone / Adresse', 'Livreur', 'Articles', 'Paiement', 'Statut', 'Sous-total (€)', 'Remise Promo (€)', 'Remise Fidélité (€)', 'Net Produits hors livr. (€)', 'Livraison (€)', 'Total TTC (€)'].join(';');
-  const lines = orders.map(o => [
-    new Date(o.createdAt).toLocaleString('fr-FR'),
-    o.orderNumber,
-    o.customerName,
-    o.customerPhone,
-    o.fulfillmentType === 'pickup' ? 'Click & Collect' : 'Livraison',
-    o.fulfillmentType === 'pickup' ? 'Sur place' : (o.deliveryZoneName || o.address),
-    o.driver?.name || '',
-    (o.items || []).map(i => `${i.qty}x ${i.name}`).join(' + '),
-    o.paymentMethod,
-    o.status,
-    o.subtotal.toFixed(2).replace('.', ','),
-    (o.promoDiscount || 0).toFixed(2).replace('.', ','),
-    (o.loyaltyDiscount || 0).toFixed(2).replace('.', ','),
-    Math.max(0, o.total - o.deliveryFee).toFixed(2).replace('.', ','),
-    o.deliveryFee.toFixed(2).replace('.', ','),
-    o.total.toFixed(2).replace('.', ',')
-  ].map(csvEsc).join(';'));
+  const header = ['Date', 'Heure exacte', 'N° Commande', 'Restaurant', 'Client', 'Téléphone', 'Type', 'Zone / Adresse', 'Livreur', 'Articles', 'Paiement', 'Statut', 'Sous-total (€)', 'Remise Promo (€)', 'Remise Fidélité (€)', 'Net Produits hors livr. (€)', 'Livraison (€)', 'Total TTC (€)'].join(';');
+  const lines = orders.map(o => {
+    const dt = new Date(o.createdAt);
+    return [
+      dt.toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris' }),
+      dt.toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      o.orderNumber,
+      o.restaurantName,
+      o.customerName,
+      o.customerPhone,
+      o.fulfillmentType === 'pickup' ? 'Click & Collect' : 'Livraison',
+      o.fulfillmentType === 'pickup' ? 'Sur place' : (o.deliveryZoneName || o.address),
+      o.driver?.name || '',
+      (o.items || []).map(i => `${i.qty}x ${i.name}`).join(' + '),
+      o.paymentMethod,
+      o.status,
+      o.subtotal.toFixed(2).replace('.', ','),
+      (o.promoDiscount || 0).toFixed(2).replace('.', ','),
+      (o.loyaltyDiscount || 0).toFixed(2).replace('.', ','),
+      Math.max(0, o.total - o.deliveryFee).toFixed(2).replace('.', ','),
+      o.deliveryFee.toFixed(2).replace('.', ','),
+      o.total.toFixed(2).replace('.', ',')
+    ].map(csvEsc).join(';');
+  });
 
   const bom = '\uFEFF';
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="originals-compta-${days}.csv"`);
+  res.setHeader('Content-Disposition', `attachment; filename="ws-compta-${restaurantId}-${days}.csv"`);
   res.send(bom + [header, ...lines].join('\r\n'));
 });
 
@@ -1721,6 +1987,22 @@ setInterval(async () => {
         realtime.emit('public', 'store_updated', { store: await db.getPublicStore() });
         realtime.emit('admin', 'store_updated', { store: await db.getSafeAdminStore() });
       }
+    }
+
+    const allRests = await db.getRestaurants(true);
+    let anyRestOpened = false;
+    for (const r of allRests) {
+      if (!r.isOpen && r.scheduledOpenAt) {
+        const ot = new Date(r.scheduledOpenAt).getTime();
+        if (!Number.isNaN(ot) && now >= ot) {
+          await db.updateRestaurant(r.id, { isOpen: true, scheduledOpenAt: null });
+          anyRestOpened = true;
+        }
+      }
+    }
+    if (anyRestOpened) {
+      realtime.emit('public', 'restaurants_updated', { restaurants: await db.getRestaurants(false) });
+      realtime.emit('admin', 'restaurants_updated', { restaurants: await db.getRestaurants(true) });
     }
 
     const active = await db.getActiveKitchenAndScheduledOrders();
