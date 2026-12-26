@@ -161,24 +161,57 @@ async function reverseGeocode(lat, lng) {
   return null;
 }
 
+function buildPaymentQrMeta(order, baseUrl) {
+  const ch = String(order.paymentChannel || (order.paymentStatus === 'CASH_ON_DELIVERY' ? 'cash' : 'online')).toLowerCase();
+  const isCash = ch === 'cash';
+  const isRib = ch === 'rib';
+  const pmCode = isCash ? 'CASH' : (isRib ? 'RIB' : 'ONLINE');
+  const amtCents = isCash ? Math.round(Number(order.total || 0) * 100) : 0;
+  const seal = order.cashQrSeal || db.computeOrderQrSeal({
+    orderNumber: order.orderNumber,
+    paymentChannel: ch,
+    total: order.total,
+    ticketQrToken: order.ticketQrToken
+  });
+  const driverScanUrl = `${baseUrl}/?ticket=${order.ticketQrToken}&pm=${pmCode}&amt=${amtCents}&seal=${seal}`;
+  const clientCloseUrl = isCash
+    ? `${baseUrl}/?complete=${order.clientQrToken}&pm=CASH&amt=${amtCents}&pin=${order.cashConfirmCode || ''}&seal=${seal}`
+    : `${baseUrl}/?complete=${order.clientQrToken}&pm=${pmCode}&amt=0&seal=${seal}`;
+  const qrColors = isCash
+    ? { dark: '#92400e', light: '#fffbeb' }
+    : (isRib ? { dark: '#1d4ed8', light: '#eff6ff' } : { dark: '#14532d', light: '#f0fdf4' });
+  const qrPaymentLabel = isCash
+    ? `QR ESPÈCES CERTIFIÉ • À ENCAISSER : ${Number(order.total || 0).toFixed(2).replace('.', ',')} €`
+    : (isRib ? 'QR VIREMENT RIB • 0,00 € À ENCAISSER' : 'QR PAYÉ EN LIGNE • 0,00 € À ENCAISSER');
+  return { pmCode, amtCents, seal, driverScanUrl, clientCloseUrl, qrColors, qrPaymentLabel, qrTheme: ch };
+}
+
 async function enrichOrderWithQr(order, baseUrl) {
   if (!order) return null;
-  const driverScanUrl = `${baseUrl}/?ticket=${order.ticketQrToken}`;
-  const clientCloseUrl = `${baseUrl}/?complete=${order.clientQrToken}`;
+  const meta = buildPaymentQrMeta(order, baseUrl);
   const [ticketQrDataUrl, clientQrDataUrl] = await Promise.all([
-    QRCode.toDataURL(driverScanUrl, { width: 240, margin: 1 }),
-    QRCode.toDataURL(clientCloseUrl, { width: 240, margin: 1 })
+    QRCode.toDataURL(meta.driverScanUrl, { width: 250, margin: 1, color: meta.qrColors }),
+    QRCode.toDataURL(meta.clientCloseUrl, { width: 250, margin: 1, color: meta.qrColors })
   ]);
-  return { ...order, driverScanUrl, clientCloseUrl, ticketQrDataUrl, clientQrDataUrl };
+  return {
+    ...order,
+    driverScanUrl: meta.driverScanUrl,
+    clientCloseUrl: meta.clientCloseUrl,
+    ticketQrDataUrl,
+    clientQrDataUrl,
+    qrPaymentMode: meta.pmCode,
+    qrPaymentLabel: meta.qrPaymentLabel,
+    qrTheme: meta.qrTheme
+  };
 }
 
 async function dispatchOrderToKitchen(order, baseUrl) {
   const store = await db.getStore();
-  const driverScanUrl = `${baseUrl}/?ticket=${order.ticketQrToken}`;
+  const qrMeta = buildPaymentQrMeta(order, baseUrl);
   let printResult = { printed: false };
   // N'imprime JAMAIS avant acceptation manuelle (status === 'PREPARING')
   if (order.status === 'PREPARING' && store.printer?.autoPrint) {
-    printResult = await printer.printKitchenTicket(order, driverScanUrl);
+    printResult = await printer.printKitchenTicket(order, qrMeta.driverScanUrl);
   }
   const fresh = await db.getOrderById(order.id);
   const enriched = await enrichOrderWithQr(fresh, baseUrl);
@@ -194,6 +227,7 @@ async function dispatchOrderToKitchen(order, baseUrl) {
     order: fresh,
     printResult,
     stats: await db.getTodayStats(),
+    cashReconciliation: await db.getCashReconciliation(),
     notification: notif,
     unreadNotifications: await db.getUnreadNotificationCount(),
     users: await db.getAllUsersWithStats()
@@ -246,10 +280,11 @@ async function reindexDriverRouteStops(driverId) {
 }
 
 async function computeDriverState(driverUser) {
-  const [store, freshUser, allDelivery] = await Promise.all([
+  const [store, freshUser, allDelivery, cashBox] = await Promise.all([
     db.getStore(),
     db.getUserById(driverUser.id),
-    db.getDriverActiveOrders()
+    db.getDriverActiveOrders(),
+    db.getDriverCashSummary(driverUser.id)
   ]);
   const drv = freshUser || driverUser;
   const resto = { name: store.restaurantName, address: store.address, lat: Number(store.lat) || 49.1315, lng: Number(store.lng) || 6.1710 };
@@ -269,8 +304,10 @@ async function computeDriverState(driverUser) {
       id: drv.id, fullName: drv.fullName, phone: drv.phone,
       driverLat: drv.driverLat, driverLng: drv.driverLng,
       driverLocAt: drv.driverLocAt, driverOnline: drv.driverOnline,
+      driverCashFloat: drv.driverCashFloat || 0,
       distanceToRestoKm: distToResto
     },
+    cashBox,
     carriedOrders,
     route,
     availableOrders,
@@ -621,17 +658,26 @@ app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.
 
     const provider = store.paymentProvider || (store.stripeSecretKey ? 'stripe' : 'test');
 
-    // MODE ESPÈCES (à la livraison ou au comptoir Click & Collect)
+    // MODE ESPÈCES (à la livraison ou au comptoir Click & Collect — QR Espèces scellé + calcul monnaie)
     if (paymentMethod === 'cash') {
       if (store.allowCashPayment === false) {
         return res.status(400).json({ error: 'Le paiement en espèces est temporairement désactivé.' });
       }
-      const changeNote = req.body.cashChangeFor ? ` [Monnaie à prévoir sur ${String(req.body.cashChangeFor).slice(0, 20)}]` : '';
+      let cashBillNum = Number(req.body.cashClientBill || 0);
+      if ((!Number.isFinite(cashBillNum) || cashBillNum <= 0) && req.body.cashChangeFor) {
+        const m = String(req.body.cashChangeFor).match(/(\d+(?:[.,]\d+)?)/);
+        if (m) cashBillNum = Number(m[1].replace(',', '.'));
+      }
+      if (!Number.isFinite(cashBillNum) || cashBillNum < 0 || cashBillNum > 500) cashBillNum = 0;
+      const changeNote = cashBillNum > 0
+        ? ` [Billet client : ${cashBillNum.toFixed(2).replace('.', ',')} €]`
+        : (req.body.cashChangeFor ? ` [Monnaie : ${String(req.body.cashChangeFor).slice(0, 24)}]` : '');
       const order = await db.createOrder({
         ...commonOpts,
         generalNotes: (generalNotes ? String(generalNotes).trim() : '') + changeNote,
         paymentMethod: fulfillmentType === 'pickup' ? 'espèces au comptoir' : 'espèces à la livraison',
-        paymentStatus: 'CASH_ON_DELIVERY'
+        paymentStatus: 'CASH_ON_DELIVERY',
+        cashClientBill: cashBillNum
       });
       const result = await dispatchOrderToKitchen(order, baseUrl);
       return res.status(201).json({ ...result, loyalty: await db.getUserLoyalty(req.user.id) });
@@ -989,6 +1035,18 @@ app.get('/api/driver/by-ticket/:ticketQrToken', requireRole('driver', 'admin'), 
 app.post('/api/driver/scan-ticket/:ticketQrToken', requireRole('driver', 'admin'), async (req, res) => {
   const order = await db.getOrderByTicketToken(req.params.ticketQrToken);
   if (!order) return res.status(404).json({ error: 'QR Code ticket invalide.' });
+  // Vérification du sceau cryptographique si présent dans le QR scanné
+  const scannedSeal = String(req.body?.seal || req.query?.seal || '').trim();
+  const scannedPm = String(req.body?.pm || req.query?.pm || '').trim().toUpperCase();
+  const expectedPm = order.paymentChannel === 'cash' ? 'CASH' : (order.paymentChannel === 'rib' ? 'RIB' : 'ONLINE');
+  if (scannedSeal && !db.verifyOrderQrSeal(order, scannedSeal)) {
+    security.addStrike(security.getClientIp(req), `QR ticket falsifié détecté sur ${order.orderNumber}`);
+    return res.status(403).json({ error: 'Sécurité : QR Code altéré ou falsifié détecté et bloqué.' });
+  }
+  if (scannedPm && scannedPm !== expectedPm) {
+    security.addStrike(security.getClientIp(req), `Incohérence moyen de paiement QR (${scannedPm} vs ${expectedPm}) sur ${order.orderNumber}`);
+    return res.status(403).json({ error: 'Sécurité : le moyen de paiement du QR Code ne correspond pas à la commande.' });
+  }
   if (!['PAID', 'CASH_ON_DELIVERY'].includes(order.paymentStatus)) {
     return res.status(400).json({ error: 'Commande non payée : livraison impossible tant que le paiement n’est pas versé.' });
   }
@@ -1016,9 +1074,12 @@ app.post('/api/driver/scan-ticket/:ticketQrToken', requireRole('driver', 'admin'
   await reindexDriverRouteStops(req.user.id);
   let msg = null;
   if (!alreadyOutWithMe) {
+    const cashLine = order.paymentChannel === 'cash'
+      ? ` (Paiement espèces : ${order.total.toFixed(2).replace('.', ',')} € — gardez votre QR / code ${order.cashConfirmCode} à portée).`
+      : '';
     msg = await db.addOrderMessage(order.id, {
       sender: 'driver', senderName: driver.name,
-      text: `Bonjour ${order.customerName}, j’ai récupéré votre commande ${order.orderNumber}, je suis en route.`
+      text: `Bonjour ${order.customerName}, j’ai récupéré votre commande ${order.orderNumber}, je suis en route !${cashLine}`
     });
   }
 
@@ -1029,7 +1090,7 @@ app.post('/api/driver/scan-ticket/:ticketQrToken', requireRole('driver', 'admin'
     if (msg) realtime.emit(`order:${order.id}`, 'chat_message', { orderId: order.id, message: msg });
   }
   realtime.emit(`order:${order.id}`, 'order_updated', { order: enriched });
-  realtime.emit('admin', 'order_updated', { order: fresh, stats: await db.getTodayStats() });
+  realtime.emit('admin', 'order_updated', { order: fresh, stats: await db.getTodayStats(), cashReconciliation: await db.getCashReconciliation() });
   realtime.emit('driver', 'order_updated', { order: fresh });
   await emitFleetSnapshot();
   const fleetState = await computeDriverState(freshDriver);
@@ -1058,30 +1119,68 @@ app.post('/api/driver/location/:ticketQrToken', requireRole('driver', 'admin'), 
 });
 
 app.post('/api/driver/complete/:clientQrToken', requireRole('driver', 'admin'), async (req, res) => {
-  const order = await db.getOrderByClientToken(req.params.clientQrToken);
-  if (!order) return res.status(404).json({ error: 'QR Code client invalide.' });
-  await db.updateOrderFields(order.id, { status: 'DELIVERED', isLate: false, routeStopIndex: 0, deliveredAt: new Date().toISOString() });
-  if (order.driverId) await reindexDriverRouteStops(order.driverId);
-  const msg = await db.addOrderMessage(order.id, {
-    sender: 'driver', senderName: order.driver?.name || req.user.fullName,
-    text: `Commande ${order.orderNumber} livrée et clôturée. Bon appétit !`
-  });
-  const fresh = await db.getOrderById(order.id);
-  const enriched = await enrichOrderWithQr(fresh, await getBaseUrl(req));
-  realtime.emit(`order:${order.id}`, 'order_delivered', { order: enriched });
-  realtime.emit(`order:${order.id}`, 'chat_message', { orderId: order.id, message: msg });
-  realtime.emit(`order:${order.id}`, 'order_updated', { order: enriched });
-  realtime.emit('admin', 'order_updated', { order: fresh });
-  realtime.emit('driver', 'order_updated', { order: fresh });
-  await emitFleetSnapshot();
-  res.json({ order: enriched });
+  try {
+    const order = await db.getOrderByClientToken(req.params.clientQrToken);
+    if (!order) return res.status(404).json({ error: 'QR Code client invalide.' });
+    const scannedSeal = String(req.body?.seal || req.query?.seal || '').trim();
+    if (scannedSeal && !db.verifyOrderQrSeal(order, scannedSeal)) {
+      security.addStrike(security.getClientIp(req), `QR client falsifié détecté sur ${order.orderNumber}`);
+      return res.status(403).json({ error: 'Sécurité : QR Code client falsifié détecté.' });
+    }
+    const freshDriver = (await db.getUserById(req.user.id)) || req.user;
+    const completed = await db.certifyCashDelivery({
+      orderId: order.id,
+      driverUser: freshDriver,
+      cashReceivedFromClient: req.body?.cashReceived,
+      cashPin: req.body?.cashPin || req.query?.pin || '',
+      scannedSeal,
+      allowAdminBypass: req.user.role === 'admin' && Boolean(req.body?.adminBypass)
+    });
+    if (order.driverId) await reindexDriverRouteStops(order.driverId);
+
+    const isCash = completed.paymentChannel === 'cash';
+    const driverLabel = completed.cashCollectedByName || completed.driver?.name || freshDriver.fullName;
+    const chatText = isCash
+      ? `Commande ${completed.orderNumber} livrée & encaissement espèces certifié : ${completed.cashCollected.toFixed(2).replace('.', ',')} € (reçu ${completed.cashReceivedFromClient.toFixed(2).replace('.', ',')} €, monnaie rendue ${completed.cashChangeReturned.toFixed(2).replace('.', ',')} €) • Certificat ${completed.cashCertHash}.`
+      : `Commande ${completed.orderNumber} livrée et clôturée. Bon appétit !`;
+    const msg = await db.addOrderMessage(order.id, { sender: 'driver', senderName: driverLabel, text: chatText });
+
+    const enriched = await enrichOrderWithQr(completed, await getBaseUrl(req));
+    const cashReconciliation = await db.getCashReconciliation();
+    if (isCash) {
+      const drvBox = cashReconciliation.drivers.find(d => d.driverId === freshDriver.id);
+      const notif = await db.addAdminNotification({
+        type: 'cash',
+        title: `Espèces certifiées (${completed.cashCollected.toFixed(2).replace('.', ',')} €) — ${driverLabel}`,
+        body: `${completed.orderNumber} (${completed.restaurantName}) • Reçu ${completed.cashReceivedFromClient.toFixed(2).replace('.', ',')} €, monnaie rendue ${completed.cashChangeReturned.toFixed(2).replace('.', ',')} € • Sur lui maintenant : ${(drvBox?.totalCashOnHand ?? completed.cashCollected).toFixed(2).replace('.', ',')} € • ${completed.cashCertHash}`,
+        orderId: completed.id
+      });
+      realtime.emit('admin', 'cash_certified', {
+        order: completed,
+        cashReconciliation,
+        notification: notif,
+        unreadNotifications: await db.getUnreadNotificationCount()
+      });
+    }
+
+    realtime.emit(`order:${order.id}`, 'order_delivered', { order: enriched });
+    realtime.emit(`order:${order.id}`, 'chat_message', { orderId: order.id, message: msg });
+    realtime.emit(`order:${order.id}`, 'order_updated', { order: enriched });
+    realtime.emit('admin', 'order_updated', { order: completed, stats: await db.getTodayStats(), cashReconciliation });
+    realtime.emit('driver', 'order_updated', { order: completed });
+    await emitFleetSnapshot();
+    const fleetState = await computeDriverState(freshDriver);
+    res.json({ order: enriched, fleetState });
+  } catch (err) {
+    res.status(400).json({ error: err.message, requireCashCert: err.message.includes('Certification espèces') });
+  }
 });
 
 // --- ESPACE ADMIN WS V3 (MULTI-RESTAURANTS + COMPTA AVANCÉE + TICKET COMMUN) ---
 app.get('/api/admin/state', requireRole('admin'), async (req, res) => {
   try {
     const restFilter = req.query.restaurantId || 'all';
-    const [store, restaurants, menu, orders, users, polls, reviews, notifications, unreadNotifications, stats, promos, analytics, fleet, commonTickets] = await Promise.all([
+    const [store, restaurants, menu, orders, users, polls, reviews, notifications, unreadNotifications, stats, promos, analytics, fleet, commonTickets, cashReconciliation] = await Promise.all([
       db.getSafeAdminStore(),
       db.getRestaurants(true),
       db.getMenuWithRatings(true),
@@ -1095,11 +1194,12 @@ app.get('/api/admin/state', requireRole('admin'), async (req, res) => {
       db.getPromoCodes(),
       db.getAdvancedAnalytics({ period: 'service', restaurantId: restFilter }),
       computeFleetSnapshot(),
-      db.getCommonTickets(40)
+      db.getCommonTickets(40),
+      db.getCashReconciliation({ restaurantId: restFilter })
     ]);
     res.json({
       store, restaurants, maxRestaurants: db.MAX_RESTAURANTS, menu, orders, users, polls, reviews,
-      notifications, unreadNotifications, stats, promos, analytics, fleet, commonTickets,
+      notifications, unreadNotifications, stats, promos, analytics, fleet, commonTickets, cashReconciliation,
       security: security.getSecurityReport()
     });
   } catch (err) {
@@ -1251,6 +1351,66 @@ app.post('/api/admin/users/:id/loyalty', requirePerm('canManageUsers'), async (r
   } catch (err) { res.status(400).json({ error: err.message }); }
 });
 
+// --- CONTRÔLE CAISSE ESPÈCES ANTI-VOL LIVREURS (AU CENTIME PRÈS) ---
+app.get('/api/admin/cash-reconciliation', requireRole('admin'), async (req, res) => {
+  try {
+    res.json(await db.getCashReconciliation({ restaurantId: req.query.restaurantId || 'all' }));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/drivers/:id/cash-float', requirePerm('canManageOrders'), async (req, res) => {
+  try {
+    const updatedDriver = await db.setDriverCashFloat(req.params.id, req.body?.amount ?? 0);
+    const cashReconciliation = await db.getCashReconciliation();
+    realtime.emit('admin', 'cash_certified', { cashReconciliation });
+    realtime.emit('driver', 'fleet_updated', { driverId: updatedDriver.id });
+    res.json({ ok: true, driver: updatedDriver, cashReconciliation });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/cash-handovers', requirePerm('canManageOrders'), async (req, res) => {
+  try {
+    const result = await db.recordDriverCashHandover({
+      driverId: req.body?.driverId,
+      handedAmount: req.body?.handedAmount,
+      newFloat: req.body?.newFloat,
+      notes: req.body?.notes || '',
+      verifiedBy: req.user?.fullName || 'ADMINSHOP'
+    });
+    const h = result.handover;
+    if (h.status === 'SHORTAGE_ALERT') {
+      const missStr = Math.abs(h.discrepancy).toFixed(2).replace('.', ',');
+      security.logEvent(
+        'CASH_SHORTAGE',
+        security.getClientIp(req),
+        `ALERTE ÉCART CAISSE (${h.receiptNumber}) : ${h.driverName} a remis ${h.handedAmount.toFixed(2)} € au lieu de ${h.expectedAmount.toFixed(2)} € (MANQUANT -${missStr} €) sur ${h.orderNumbers.join(', ')}`,
+        'critical'
+      );
+      const notif = await db.addAdminNotification({
+        type: 'cash_alert',
+        title: `ALERTE MANQUANT CAISSE (-${missStr} €) — ${h.driverName}`,
+        body: `Remise ${h.receiptNumber} : attendu ${h.expectedAmount.toFixed(2)} €, compté ${h.handedAmount.toFixed(2)} € sur ${h.orderNumbers.join(', ')} • ${h.certHash}`
+      });
+      realtime.emit('admin', 'cash_certified', {
+        cashReconciliation: result.reconciliation,
+        notification: notif,
+        unreadNotifications: await db.getUnreadNotificationCount(),
+        security: security.getSecurityReport()
+      });
+    } else {
+      realtime.emit('admin', 'cash_certified', { cashReconciliation: result.reconciliation });
+    }
+    realtime.emit('driver', 'fleet_updated', { driverId: h.driverId });
+    res.status(201).json({ ...result, security: security.getSecurityReport() });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // Statistiques avancées multi-restaurants, Tickets de caisse communs, Ticket Z & Export CSV
 app.get('/api/admin/analytics', requireRole('admin'), async (req, res) => {
   res.json(await db.getAdvancedAnalytics({
@@ -1395,12 +1555,16 @@ app.get('/api/admin/service/ticket-z', requireRole('admin'), async (req, res) =>
   ]);
   const autoprint = req.query.autoprint === '1';
   const scopeTitle = restObj ? restObj.name : 'Tous les restaurants WS';
-  const driversHtml = (a.driverBreakdown || []).length
-    ? a.driverBreakdown.map(d => `
+  const cashDrvList = a.cashReconciliation?.drivers || [];
+  const driversHtml = cashDrvList.length
+    ? cashDrvList.filter(d => d.unsettledCashCount > 0 || d.settledCashCount > 0 || d.inProgressCashCount > 0 || d.cashFloat > 0).map(d => `
         <tr>
-          <td>${escapeHtml(d.driverName)} (${d.deliveriesCount} cmd)</td>
-          <td class="r">${d.cashToHandIn.toFixed(2)} €</td>
-        </tr>`).join('')
+          <td>
+            <strong>${escapeHtml(d.driverName)}</strong>
+            <div style="font-size:10px;color:#444;">Fond ${d.cashFloat.toFixed(2)} € • En poche : ${d.totalCashOnHand.toFixed(2)} € • Remis ${d.settledCashAmount.toFixed(2)} €${d.shortageTotal < 0 ? ` • MANQUANT ${d.shortageTotal.toFixed(2)} €` : ''}</div>
+          </td>
+          <td class="r">${d.amountDueToRestaurant.toFixed(2)} €</td>
+        </tr>`).join('') || '<tr><td colspan="2" style="color:#555;">Aucune espèce livreur en cours.</td></tr>'
     : '<tr><td colspan="2" style="color:#555;">Aucune course livreur sur cette période.</td></tr>';
   const restHtml = (!restObj && (a.restaurantBreakdown || []).length > 1)
     ? `<div class="sec"><div class="sec-title">Répartition restaurants</div>${a.restaurantBreakdown.map(r => `<div class="row"><span>${escapeHtml(r.restaurantName)} (${r.ordersCount})</span><strong>${r.totalRevenue.toFixed(2)} €</strong></div>`).join('')}</div>`
@@ -1490,7 +1654,7 @@ app.get('/api/admin/export/orders.csv', requireRole('admin'), async (req, res) =
     toDate: req.query.toDate || null
   });
   const csvEsc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const header = ['Date', 'Heure exacte', 'N° Commande', 'Restaurant', 'Client', 'Téléphone', 'Type', 'Zone / Adresse', 'Livreur', 'Articles', 'Paiement', 'Statut', 'Sous-total (€)', 'Remise Promo (€)', 'Remise Fidélité (€)', 'Net Produits hors livr. (€)', 'Livraison (€)', 'Total TTC (€)'].join(';');
+  const header = ['Date', 'Heure exacte', 'N° Commande', 'Restaurant', 'Client', 'Téléphone', 'Type', 'Zone / Adresse', 'Livreur', 'Articles', 'Paiement', 'Statut', 'Sous-total (€)', 'Remise Promo (€)', 'Remise Fidélité (€)', 'Net Produits hors livr. (€)', 'Livraison (€)', 'Total TTC (€)', 'Billet client (€)', 'Monnaie à prévoir (€)', 'Espèces encaissées (€)', 'Monnaie rendue (€)', 'Certificat QR/PIN', 'Remis caisse'].join(';');
   const lines = orders.map(o => {
     const dt = new Date(o.createdAt);
     return [
@@ -1502,7 +1666,7 @@ app.get('/api/admin/export/orders.csv', requireRole('admin'), async (req, res) =
       o.customerPhone,
       o.fulfillmentType === 'pickup' ? 'Click & Collect' : 'Livraison',
       o.fulfillmentType === 'pickup' ? 'Sur place' : (o.deliveryZoneName || o.address),
-      o.driver?.name || '',
+      o.cashCollectedByName || o.driver?.name || '',
       (o.items || []).map(i => `${i.qty}x ${i.name}`).join(' + '),
       o.paymentMethod,
       o.status,
@@ -1511,7 +1675,13 @@ app.get('/api/admin/export/orders.csv', requireRole('admin'), async (req, res) =
       (o.loyaltyDiscount || 0).toFixed(2).replace('.', ','),
       Math.max(0, o.total - o.deliveryFee).toFixed(2).replace('.', ','),
       o.deliveryFee.toFixed(2).replace('.', ','),
-      o.total.toFixed(2).replace('.', ',')
+      o.total.toFixed(2).replace('.', ','),
+      (o.cashClientBill || 0).toFixed(2).replace('.', ','),
+      (o.cashChangeToPrepare || 0).toFixed(2).replace('.', ','),
+      (o.cashCollected || 0).toFixed(2).replace('.', ','),
+      (o.cashChangeReturned || 0).toFixed(2).replace('.', ','),
+      o.cashCertHash || '',
+      o.paymentChannel === 'cash' ? (o.cashSettled ? 'OUI' : 'NON') : 'N/A'
     ].map(csvEsc).join(';');
   });
 
@@ -1628,7 +1798,8 @@ app.post('/api/admin/orders/:id/accept', requirePerm('canManageOrders'), async (
 
   let printResult = { printed: false };
   if (accepted.status === 'PREPARING' && store.printer?.autoPrint) {
-    printResult = await printer.printKitchenTicket(accepted, `${baseUrl}/?ticket=${accepted.ticketQrToken}`);
+    const qrMeta = buildPaymentQrMeta(accepted, baseUrl);
+    printResult = await printer.printKitchenTicket(accepted, qrMeta.driverScanUrl);
   }
   const fresh = await db.getOrderById(order.id);
   const enriched = await enrichOrderWithQr(fresh, baseUrl);
@@ -1844,17 +2015,28 @@ app.post('/api/admin/orders/:id/status', requirePerm('canManageOrders'), async (
   if ((!['PAID', 'CASH_ON_DELIVERY'].includes(order.paymentStatus) || order.status === 'AWAITING_ACCEPTANCE') && status !== 'CANCELLED') {
     return res.status(400).json({ error: 'Acceptez d’abord cette commande (et vérifiez le paiement) avant de changer son statut.' });
   }
-  const updated = await db.updateOrderFields(order.id, {
-    status,
-    isLate: status === 'PREPARING' ? order.isLate : false,
-    deliveredAt: status === 'DELIVERED' ? new Date().toISOString() : order.deliveredAt
-  });
+  let updated;
+  if (status === 'DELIVERED' && order.paymentChannel === 'cash' && !order.cashCertHash) {
+    const assignedDriver = order.driverId ? await db.getUserById(order.driverId) : null;
+    updated = await db.certifyCashDelivery({
+      orderId: order.id,
+      driverUser: assignedDriver || { id: order.driverId || req.user.id, fullName: order.driver?.name || req.user.fullName },
+      allowAdminBypass: true
+    });
+  } else {
+    updated = await db.updateOrderFields(order.id, {
+      status,
+      isLate: status === 'PREPARING' ? order.isLate : false,
+      deliveredAt: status === 'DELIVERED' ? new Date().toISOString() : order.deliveredAt
+    });
+  }
   const enriched = await enrichOrderWithQr(updated, await getBaseUrl(req));
+  const cashReconciliation = await db.getCashReconciliation();
   realtime.emit(`order:${order.id}`, 'order_updated', { order: enriched });
-  realtime.emit('admin', 'order_updated', { order: updated, stats: await db.getTodayStats() });
+  realtime.emit('admin', 'order_updated', { order: updated, stats: await db.getTodayStats(), cashReconciliation });
   realtime.emit('driver', 'order_updated', { order: updated });
   await emitFleetSnapshot();
-  res.json({ order: updated });
+  res.json({ order: updated, cashReconciliation });
 });
 
 // --- TICKET DE CAISSE CUISINE WS ---
@@ -1920,10 +2102,12 @@ app.get('/ticket/:id', requireRole('admin', 'driver'), async (req, res) => {
       <div class="trow"><span>Sous-total</span><span>${order.subtotal.toFixed(2)} €</span></div>
       <div class="trow"><span>Livraison</span><span>${order.deliveryFee.toFixed(2)} €</span></div>
       <div class="trow big"><span>${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'À ENCAISSER (ESPÈCES)' : 'TOTAL PAYÉ'}</span><span>${order.total.toFixed(2)} €</span></div>
+      ${order.paymentStatus === 'CASH_ON_DELIVERY' ? `<div class="trow" style="margin-top:5px;font-weight:bold;"><span>${order.cashClientBill > order.total ? `Billet client : ${order.cashClientBill.toFixed(2)} €` : 'Paiement espèces'}</span><span>${order.cashChangeToPrepare > 0 ? `Monnaie à prévoir : ${order.cashChangeToPrepare.toFixed(2)} €` : 'Compte exact'}</span></div>` : ''}
     </div>
-    <div class="qr-box">
+    <div class="qr-box" style="border:2px solid ${order.paymentStatus === 'CASH_ON_DELIVERY' ? '#92400e' : '#14532d'};padding:9px;border-radius:6px;background:${order.paymentStatus === 'CASH_ON_DELIVERY' ? '#fffbeb' : '#f0fdf4'};">
+      <div style="font-size:11px;font-weight:900;margin-bottom:6px;color:${order.paymentStatus === 'CASH_ON_DELIVERY' ? '#92400e' : '#14532d'};">${escapeHtml(enriched.qrPaymentLabel)}</div>
       <img src="${enriched.ticketQrDataUrl}" alt="QR Livreur" />
-      <div class="qr-note">LIVREUR : SCANNER CE QR CODE<br/>POUR DÉMARRER LA LIVRAISON + GPS</div>
+      <div class="qr-note">Sceau anti-vol : ${escapeHtml(order.cashQrSeal || '')}<br/>${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'LIVREUR : SCANNER CE QR ESPÈCES + VALIDER AVEC PIN/QR CLIENT' : 'LIVREUR : SCANNER CE QR PAYÉ EN LIGNE (0,00 € À ENCAISSER)'}</div>
     </div>
     <div class="no-print"><button class="btn" onclick="window.print()">Imprimer ce ticket</button></div>
   </div>${autoprint ? '<script>window.onload=()=>setTimeout(()=>window.print(),300);</script>' : ''}</body></html>`);
@@ -1964,7 +2148,15 @@ app.get('/invoice/:id', requireAuth, async (req, res) => {
     <div style="display:flex;justify-content:space-between;font-size:14px;color:#475569;"><span>Sous-total</span><span>${order.subtotal.toFixed(2)} €</span></div>
     <div style="display:flex;justify-content:space-between;font-size:14px;color:#475569;margin-top:4px;"><span>Livraison</span><span>${order.deliveryFee.toFixed(2)} €</span></div>
     <div class="tot"><span>${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'TOTAL À RÉGLER EN ESPÈCES' : (order.paymentStatus === 'AWAITING_TRANSFER' ? 'TOTAL À VIRER (RIB)' : 'TOTAL TTC PAYÉ')}</span><span>${order.total.toFixed(2)} €</span></div>
-    <div class="qr"><img src="${enriched.clientQrDataUrl}" width="165" alt="QR Ticket" /><div style="font-size:12px;color:#475569;margin-top:6px;">Présentez ce ticket au livreur pour clôturer votre commande.</div><div class="no-print"><button class="btn" onclick="window.print()">Imprimer / Enregistrer PDF</button></div></div>
+    ${order.paymentStatus === 'CASH_ON_DELIVERY' && order.cashClientBill > order.total ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#fffbeb;border:1px solid #f59e0b;font-size:12.5px;color:#92400e;"><strong>Billet prévu :</strong> ${order.cashClientBill.toFixed(2)} € • <strong>Monnaie à recevoir du livreur :</strong> ${order.cashChangeToPrepare.toFixed(2)} €</div>` : ''}
+    ${order.paymentStatus === 'CASH_ON_DELIVERY' && order.cashCertHash ? `<div style="margin-top:10px;padding:10px 12px;border-radius:10px;background:#f0fdf4;border:1px solid #16a34a;font-size:12.5px;color:#14532d;"><strong>✓ Encaissement espèces certifié</strong><br/>Livreur : <strong>${escapeHtml(order.cashCollectedByName || order.driver?.name || 'Livreur WS')}</strong> • Reçu : ${order.cashReceivedFromClient.toFixed(2)} € • Monnaie rendue : ${order.cashChangeReturned.toFixed(2)} €<br/>Certificat : <strong>${escapeHtml(order.cashCertHash)}</strong></div>` : ''}
+    <div class="qr" style="background:${order.paymentStatus === 'CASH_ON_DELIVERY' ? '#fffbeb' : '#f0fdf4'};border:1.5px solid ${order.paymentStatus === 'CASH_ON_DELIVERY' ? '#d97706' : '#16a34a'};border-radius:12px;padding:14px;">
+      <div style="font-size:12px;font-weight:800;color:${order.paymentStatus === 'CASH_ON_DELIVERY' ? '#92400e' : '#14532d'};margin-bottom:8px;">${escapeHtml(enriched.qrPaymentLabel)}</div>
+      <img src="${enriched.clientQrDataUrl}" width="170" alt="QR Ticket" />
+      ${order.paymentStatus === 'CASH_ON_DELIVERY' ? `<div style="margin-top:8px;font-size:13px;font-weight:800;color:#92400e;">Code certification client : <span style="letter-spacing:3px;font-size:17px;background:#fef3c7;padding:2px 8px;border-radius:6px;">${escapeHtml(order.cashConfirmCode || '')}</span></div><div style="font-size:11.5px;color:#78350f;margin-top:5px;">Présentez ce QR Espèces ou ce code au livreur uniquement après avoir réglé ${order.total.toFixed(2)} € et reçu votre monnaie.</div>` : `<div style="font-size:12px;color:#14532d;margin-top:6px;">Commande déjà payée en ligne (0,00 € à régler) — QR de clôture livraison.</div>`}
+      <div style="font-size:10.5px;color:#64748b;margin-top:4px;">Sceau cryptographique : ${escapeHtml(order.cashQrSeal || '')}</div>
+      <div class="no-print"><button class="btn" onclick="window.print()">Imprimer / Enregistrer PDF</button></div>
+    </div>
   </div></body></html>`);
 });
 

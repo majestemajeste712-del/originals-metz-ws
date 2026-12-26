@@ -106,6 +106,7 @@ function defaultStoreConfig() {
     baseUrl: process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL || 'http://localhost:3100',
     orderCounter: 100,
     commonTicketCounter: 1,
+    cashHandoverCounter: 0,
     printer: {
       mode: 'browser_auto',
       host: '192.168.1.100',
@@ -198,6 +199,7 @@ async function init() {
       driver_lng DOUBLE PRECISION,
       driver_loc_at TEXT,
       driver_online INTEGER DEFAULT 0,
+      driver_cash_float DOUBLE PRECISION DEFAULT 0,
       created_at TEXT NOT NULL
     );
 
@@ -262,8 +264,42 @@ async function init() {
       driver_id TEXT,
       route_stop_index INTEGER DEFAULT 0,
       driver_json TEXT,
+      cash_expected DOUBLE PRECISION DEFAULT 0,
+      cash_client_bill DOUBLE PRECISION DEFAULT 0,
+      cash_change_to_prepare DOUBLE PRECISION DEFAULT 0,
+      cash_confirm_code TEXT,
+      cash_qr_seal TEXT,
+      cash_collected DOUBLE PRECISION DEFAULT 0,
+      cash_received_from_client DOUBLE PRECISION DEFAULT 0,
+      cash_change_returned DOUBLE PRECISION DEFAULT 0,
+      cash_collected_at TEXT,
+      cash_collected_by_id TEXT,
+      cash_collected_by_name TEXT,
+      cash_cert_hash TEXT,
+      cash_settled INTEGER DEFAULT 0,
+      cash_handover_id TEXT,
       created_at TEXT NOT NULL,
       delivered_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS driver_cash_handovers (
+      id TEXT PRIMARY KEY,
+      receipt_number TEXT UNIQUE NOT NULL,
+      driver_id TEXT NOT NULL,
+      driver_name TEXT NOT NULL,
+      expected_amount DOUBLE PRECISION NOT NULL,
+      handed_amount DOUBLE PRECISION NOT NULL,
+      discrepancy DOUBLE PRECISION NOT NULL,
+      float_before DOUBLE PRECISION DEFAULT 0,
+      float_after DOUBLE PRECISION DEFAULT 0,
+      orders_count INTEGER DEFAULT 0,
+      order_ids_json TEXT NOT NULL,
+      order_numbers_json TEXT NOT NULL,
+      status TEXT NOT NULL,
+      cert_hash TEXT NOT NULL,
+      notes TEXT,
+      verified_by TEXT,
+      created_at TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS common_tickets (
@@ -376,6 +412,7 @@ async function init() {
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_admin_notif_created ON admin_notifications(is_read, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_loyalty_user ON loyalty_history(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_cash_handovers_drv ON driver_cash_handovers(driver_id, created_at DESC);
   `);
 
   // Migrations douces V2 -> V3 (PostgreSQL & SQLite)
@@ -393,6 +430,7 @@ async function init() {
       'ALTER TABLE users ADD COLUMN IF NOT EXISTS driver_lng DOUBLE PRECISION;',
       'ALTER TABLE users ADD COLUMN IF NOT EXISTS driver_loc_at TEXT;',
       'ALTER TABLE users ADD COLUMN IF NOT EXISTS driver_online INTEGER DEFAULT 0;',
+      'ALTER TABLE users ADD COLUMN IF NOT EXISTS driver_cash_float DOUBLE PRECISION DEFAULT 0;',
       "ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS restaurant_id TEXT DEFAULT 'rest-originals';",
       "ALTER TABLE orders ADD COLUMN IF NOT EXISTS restaurant_id TEXT DEFAULT 'rest-originals';",
       "ALTER TABLE orders ADD COLUMN IF NOT EXISTS fulfillment_type TEXT DEFAULT 'delivery';",
@@ -405,6 +443,20 @@ async function init() {
       'ALTER TABLE orders ADD COLUMN IF NOT EXISTS loyalty_discount DOUBLE PRECISION DEFAULT 0;',
       'ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_id TEXT;',
       'ALTER TABLE orders ADD COLUMN IF NOT EXISTS route_stop_index INTEGER DEFAULT 0;',
+      'ALTER TABLE orders ADD COLUMN IF NOT EXISTS cash_expected DOUBLE PRECISION DEFAULT 0;',
+      'ALTER TABLE orders ADD COLUMN IF NOT EXISTS cash_client_bill DOUBLE PRECISION DEFAULT 0;',
+      'ALTER TABLE orders ADD COLUMN IF NOT EXISTS cash_change_to_prepare DOUBLE PRECISION DEFAULT 0;',
+      'ALTER TABLE orders ADD COLUMN IF NOT EXISTS cash_confirm_code TEXT;',
+      'ALTER TABLE orders ADD COLUMN IF NOT EXISTS cash_qr_seal TEXT;',
+      'ALTER TABLE orders ADD COLUMN IF NOT EXISTS cash_collected DOUBLE PRECISION DEFAULT 0;',
+      'ALTER TABLE orders ADD COLUMN IF NOT EXISTS cash_received_from_client DOUBLE PRECISION DEFAULT 0;',
+      'ALTER TABLE orders ADD COLUMN IF NOT EXISTS cash_change_returned DOUBLE PRECISION DEFAULT 0;',
+      'ALTER TABLE orders ADD COLUMN IF NOT EXISTS cash_collected_at TEXT;',
+      'ALTER TABLE orders ADD COLUMN IF NOT EXISTS cash_collected_by_id TEXT;',
+      'ALTER TABLE orders ADD COLUMN IF NOT EXISTS cash_collected_by_name TEXT;',
+      'ALTER TABLE orders ADD COLUMN IF NOT EXISTS cash_cert_hash TEXT;',
+      'ALTER TABLE orders ADD COLUMN IF NOT EXISTS cash_settled INTEGER DEFAULT 0;',
+      'ALTER TABLE orders ADD COLUMN IF NOT EXISTS cash_handover_id TEXT;',
       "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS restaurant_id TEXT DEFAULT 'rest-originals';",
       "ALTER TABLE polls ADD COLUMN IF NOT EXISTS restaurant_id TEXT DEFAULT 'all';",
       "ALTER TABLE promo_codes ADD COLUMN IF NOT EXISTS restaurant_id TEXT DEFAULT 'all';"
@@ -412,7 +464,7 @@ async function init() {
     for (const sql of pgAlters) await db.exec(sql).catch(() => {});
     const tables = [
       'store_settings', 'restaurants', 'users', 'sessions', 'menu_items', 'orders',
-      'common_tickets', 'order_messages', 'reviews', 'polls', 'poll_votes',
+      'common_tickets', 'driver_cash_handovers', 'order_messages', 'reviews', 'polls', 'poll_votes',
       'admin_notifications', 'media_assets', 'promo_codes', 'loyalty_history'
     ];
     for (const t of tables) await db.exec(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY;`).catch(() => {});
@@ -433,6 +485,7 @@ async function init() {
     await ensureCol('users', 'driver_lng', 'DOUBLE PRECISION');
     await ensureCol('users', 'driver_loc_at', 'TEXT');
     await ensureCol('users', 'driver_online', 'INTEGER DEFAULT 0');
+    await ensureCol('users', 'driver_cash_float', 'DOUBLE PRECISION DEFAULT 0');
     await ensureCol('menu_items', 'restaurant_id', "TEXT DEFAULT 'rest-originals'");
     await ensureCol('orders', 'restaurant_id', "TEXT DEFAULT 'rest-originals'");
     await ensureCol('orders', 'fulfillment_type', "TEXT DEFAULT 'delivery'");
@@ -445,6 +498,20 @@ async function init() {
     await ensureCol('orders', 'loyalty_discount', 'DOUBLE PRECISION DEFAULT 0');
     await ensureCol('orders', 'driver_id', 'TEXT');
     await ensureCol('orders', 'route_stop_index', 'INTEGER DEFAULT 0');
+    await ensureCol('orders', 'cash_expected', 'DOUBLE PRECISION DEFAULT 0');
+    await ensureCol('orders', 'cash_client_bill', 'DOUBLE PRECISION DEFAULT 0');
+    await ensureCol('orders', 'cash_change_to_prepare', 'DOUBLE PRECISION DEFAULT 0');
+    await ensureCol('orders', 'cash_confirm_code', 'TEXT');
+    await ensureCol('orders', 'cash_qr_seal', 'TEXT');
+    await ensureCol('orders', 'cash_collected', 'DOUBLE PRECISION DEFAULT 0');
+    await ensureCol('orders', 'cash_received_from_client', 'DOUBLE PRECISION DEFAULT 0');
+    await ensureCol('orders', 'cash_change_returned', 'DOUBLE PRECISION DEFAULT 0');
+    await ensureCol('orders', 'cash_collected_at', 'TEXT');
+    await ensureCol('orders', 'cash_collected_by_id', 'TEXT');
+    await ensureCol('orders', 'cash_collected_by_name', 'TEXT');
+    await ensureCol('orders', 'cash_cert_hash', 'TEXT');
+    await ensureCol('orders', 'cash_settled', 'INTEGER DEFAULT 0');
+    await ensureCol('orders', 'cash_handover_id', 'TEXT');
     await ensureCol('reviews', 'restaurant_id', "TEXT DEFAULT 'rest-originals'");
     await ensureCol('polls', 'restaurant_id', "TEXT DEFAULT 'all'");
     await ensureCol('promo_codes', 'restaurant_id', "TEXT DEFAULT 'all'");
@@ -996,6 +1063,7 @@ function mapUser(row) {
     driverLng: row.driver_lng != null ? Number(row.driver_lng) : null,
     driverLocAt: row.driver_loc_at || null,
     driverOnline: Boolean(row.driver_online),
+    driverCashFloat: Number(Number(row.driver_cash_float || 0).toFixed(2)),
     permissions: perms,
     createdAt: row.created_at
   };
@@ -1631,12 +1699,44 @@ async function quoteOrder({ user, restaurantId, items, fulfillmentType = 'delive
   };
 }
 
-// --- COMMANDES V3 (MULTI-RESTAURANTS) ---
+function computeOrderQrSeal({ orderNumber, paymentChannel, total, ticketQrToken }) {
+  const ch = String(paymentChannel || 'online').toUpperCase();
+  const cents = ch === 'CASH' ? Math.round(Number(total || 0) * 100) : 0;
+  return vault.signQrSeal([orderNumber, ch, cents, ticketQrToken]);
+}
+
+function verifyOrderQrSeal(order, providedSeal) {
+  if (!order) return false;
+  const ch = String(order.paymentChannel || classifyPaymentChannel(order)).toUpperCase();
+  const cents = ch === 'CASH' ? Math.round(Number(order.total || 0) * 100) : 0;
+  return vault.verifyQrSeal([order.orderNumber, ch, cents, order.ticketQrToken], providedSeal);
+}
+
+// --- COMMANDES V3 (MULTI-RESTAURANTS + CERTIFICATION ESPÈCES ANTI-VOL) ---
 async function mapOrder(row, includeMessages = true) {
   if (!row) return null;
   const msgs = includeMessages
     ? await getDb().all('SELECT * FROM order_messages WHERE order_id = ? ORDER BY timestamp ASC', [row.id])
     : [];
+  const payChannel = classifyPaymentChannel({ paymentMethod: row.payment_method, paymentStatus: row.payment_status });
+  const isCash = payChannel === 'cash';
+  const totalVal = Number(row.total || 0);
+  const seal = row.cash_qr_seal || computeOrderQrSeal({
+    orderNumber: row.order_number,
+    paymentChannel: payChannel,
+    total: totalVal,
+    ticketQrToken: row.ticket_qr_token
+  });
+  const confirmCode = isCash
+    ? (row.cash_confirm_code || String((parseInt(seal.slice(0, 6), 16) % 9000) + 1000))
+    : null;
+  const cashExp = isCash ? Number((row.cash_expected != null && Number(row.cash_expected) > 0 ? row.cash_expected : totalVal).toFixed(2)) : 0;
+  const cashBill = isCash ? Number(Number(row.cash_client_bill || 0).toFixed(2)) : 0;
+  const cashChangePrep = isCash
+    ? Number((row.cash_change_to_prepare != null && Number(row.cash_change_to_prepare) > 0
+        ? row.cash_change_to_prepare
+        : (cashBill > cashExp ? cashBill - cashExp : 0)).toFixed(2))
+    : 0;
   return {
     id: row.id, orderNumber: row.order_number,
     ticketQrToken: row.ticket_qr_token, clientQrToken: row.client_qr_token,
@@ -1656,14 +1756,29 @@ async function mapOrder(row, includeMessages = true) {
     loyaltyPointsSpent: Number(row.loyalty_points_spent || 0),
     loyaltyPointsEarned: Number(row.loyalty_points_earned || 0),
     loyaltyDiscount: Number(row.loyalty_discount || 0),
-    subtotal: Number(row.subtotal), deliveryFee: Number(row.delivery_fee), total: Number(row.total),
+    subtotal: Number(row.subtotal), deliveryFee: Number(row.delivery_fee), total: totalVal,
     paymentMethod: row.payment_method, paymentStatus: row.payment_status,
+    paymentChannel: payChannel,
     stripeSessionId: row.stripe_session_id, status: row.status,
     acceptedAt: row.accepted_at, dueAt: row.due_at,
     isLate: Boolean(row.is_late), printed: Boolean(row.printed), printedAt: row.printed_at,
     driverId: row.driver_id || null,
     routeStopIndex: Number(row.route_stop_index || 0),
     driver: JSON.parse(row.driver_json || '{}'),
+    cashExpected: cashExp,
+    cashClientBill: cashBill,
+    cashChangeToPrepare: cashChangePrep,
+    cashConfirmCode: confirmCode,
+    cashQrSeal: seal,
+    cashCollected: Number(Number(row.cash_collected || 0).toFixed(2)),
+    cashReceivedFromClient: Number(Number(row.cash_received_from_client || 0).toFixed(2)),
+    cashChangeReturned: Number(Number(row.cash_change_returned || 0).toFixed(2)),
+    cashCollectedAt: row.cash_collected_at || null,
+    cashCollectedById: row.cash_collected_by_id || null,
+    cashCollectedByName: row.cash_collected_by_name || null,
+    cashCertHash: row.cash_cert_hash || null,
+    cashSettled: Boolean(row.cash_settled),
+    cashHandoverId: row.cash_handover_id || null,
     messages: msgs.map(m => ({ id: m.id, sender: m.sender, senderName: m.sender_name, text: m.text, timestamp: m.timestamp })),
     createdAt: row.created_at, deliveredAt: row.delivered_at
   };
@@ -1672,7 +1787,7 @@ async function mapOrder(row, includeMessages = true) {
 async function createOrder({
   user, restaurantId, items, generalNotes, scheduledFor, fulfillmentType = 'delivery',
   promoCode = '', loyaltyRewardId = '',
-  paymentMethod, paymentStatus, stripeSessionId, clientLat, clientLng
+  paymentMethod, paymentStatus, stripeSessionId, clientLat, clientLng, cashClientBill = 0
 }) {
   if (!Array.isArray(items) || items.length === 0) throw new Error('Votre panier est vide.');
 
@@ -1758,7 +1873,24 @@ async function createOrder({
     const targetDue = schedMs ? Math.max(now + prepMs, schedMs) : now + prepMs;
 
     const newId = uuidv4();
-    const isConfirmedForKitchen = ['PAID', 'CASH_ON_DELIVERY'].includes(paymentStatus || 'PAID');
+    const ticketToken = uuidv4();
+    const clientToken = uuidv4();
+    const payMeth = paymentMethod || 'apple_pay';
+    const payStat = paymentStatus || 'PAID';
+    const payChannel = classifyPaymentChannel({ paymentMethod: payMeth, paymentStatus: payStat });
+    const isCash = payChannel === 'cash';
+    const cashExp = isCash ? total : 0;
+    const rawBill = isCash ? Number(cashClientBill || 0) : 0;
+    const validBill = (isCash && Number.isFinite(rawBill) && rawBill >= total && rawBill <= 500)
+      ? Number(rawBill.toFixed(2))
+      : 0;
+    const changePrep = (isCash && validBill > total)
+      ? Number(((Math.round(validBill * 100) - Math.round(total * 100)) / 100).toFixed(2))
+      : 0;
+    const cashConfirmCode = isCash ? String(crypto.randomInt(1000, 10000)) : null;
+    const cashQrSeal = computeOrderQrSeal({ orderNumber, paymentChannel: payChannel, total, ticketQrToken: ticketToken });
+
+    const isConfirmedForKitchen = ['PAID', 'CASH_ON_DELIVERY'].includes(payStat);
     const autoAccept = Boolean(store.autoAcceptOrders);
     const initialStatus = !isConfirmedForKitchen
       ? 'PENDING_PAYMENT'
@@ -1778,10 +1910,12 @@ async function createOrder({
         fulfillment_type, delivery_zone_name, promo_code, promo_discount,
         loyalty_reward_id, loyalty_points_spent, loyalty_points_earned, loyalty_discount,
         payment_method, payment_status, stripe_session_id,
-        status, accepted_at, due_at, is_late, printed, driver_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '{}', ?)
+        status, accepted_at, due_at, is_late, printed, driver_json,
+        cash_expected, cash_client_bill, cash_change_to_prepare, cash_confirm_code, cash_qr_seal,
+        created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '{}', ?, ?, ?, ?, ?, ?)
     `, [
-      newId, orderNumber, uuidv4(), uuidv4(), rest.id, user.id,
+      newId, orderNumber, ticketToken, clientToken, rest.id, user.id,
       user.fullName, user.phone,
       usePickup ? `Click & Collect — Retrait au comptoir (${rest.name})` : user.address,
       usePickup ? '' : (user.addressDetails || ''),
@@ -1792,9 +1926,11 @@ async function createOrder({
       subtotal, deliveryFee, total,
       delQuote.fulfillmentType, delQuote.zoneName, appliedPromoCode, promoDiscount,
       appliedRewardId, loyaltyPointsSpent, pointsEarned, loyaltyDiscount,
-      paymentMethod || 'apple_pay', paymentStatus || 'PAID', stripeSessionId || null,
+      payMeth, payStat, stripeSessionId || null,
       initialStatus, isAcceptedNow ? nowIso : null,
-      new Date(targetDue).toISOString(), nowIso
+      new Date(targetDue).toISOString(),
+      cashExp, validBill, changePrep, cashConfirmCode, cashQrSeal,
+      nowIso
     ]);
 
     if (isConfirmedForKitchen && appliedPromoCode) {
@@ -1879,12 +2015,21 @@ async function updateOrderFields(id, patch) {
     driverId: 'driver_id',
     routeStopIndex: 'route_stop_index',
     driver: 'driver_json',
-    deliveredAt: 'delivered_at'
+    deliveredAt: 'delivered_at',
+    cashCollected: 'cash_collected',
+    cashReceivedFromClient: 'cash_received_from_client',
+    cashChangeReturned: 'cash_change_returned',
+    cashCollectedAt: 'cash_collected_at',
+    cashCollectedById: 'cash_collected_by_id',
+    cashCollectedByName: 'cash_collected_by_name',
+    cashCertHash: 'cash_cert_hash',
+    cashSettled: 'cash_settled',
+    cashHandoverId: 'cash_handover_id'
   };
   for (const [k, col] of Object.entries(mapping)) {
     if (patch[k] !== undefined) {
       sets.push(`${col} = ?`);
-      if (k === 'isLate' || k === 'printed') vals.push(patch[k] ? 1 : 0);
+      if (k === 'isLate' || k === 'printed' || k === 'cashSettled') vals.push(patch[k] ? 1 : 0);
       else if (k === 'driver') vals.push(JSON.stringify(patch[k]));
       else vals.push(patch[k]);
     }
@@ -1908,6 +2053,359 @@ async function addOrderMessage(orderId, { sender, senderName, text }) {
     VALUES (?, ?, ?, ?, ?, ?)
   `, [msg.id, orderId, msg.sender, msg.senderName, msg.text, msg.timestamp]);
   return msg;
+}
+
+// --- CERTIFICATION ESPÈCES ANTI-VOL & CAISSE LIVREURS AU CENTIME PRÈS ---
+async function setDriverCashFloat(driverId, amount) {
+  const db = getDb();
+  const drv = await db.get('SELECT * FROM users WHERE id = ?', [driverId]);
+  if (!drv) throw new Error('Livreur introuvable.');
+  const val = Number(amount);
+  if (!Number.isFinite(val) || val < 0 || val > 2000) {
+    throw new Error('Fond de caisse invalide (entre 0 € et 2 000 €).');
+  }
+  const clean = Number((Math.round(val * 100) / 100).toFixed(2));
+  await db.run('UPDATE users SET driver_cash_float = ? WHERE id = ?', [clean, driverId]);
+  return mapUser(await db.get('SELECT * FROM users WHERE id = ?', [driverId]));
+}
+
+async function certifyCashDelivery({ orderId, driverUser, cashReceivedFromClient = null, cashPin = '', scannedSeal = '', allowAdminBypass = false }) {
+  const order = await getOrderById(orderId);
+  if (!order) throw new Error('Commande introuvable.');
+  if (order.status === 'CANCELLED') throw new Error('Commande annulée.');
+  const nowIso = new Date().toISOString();
+  const isCash = order.paymentChannel === 'cash' || order.paymentStatus === 'CASH_ON_DELIVERY';
+
+  const collectorId = driverUser?.id || order.driverId || 'sys-driver';
+  const collectorName = driverUser?.fullName || order.driver?.name || 'Livreur WS';
+
+  if (!isCash) {
+    await updateOrderFields(order.id, {
+      status: 'DELIVERED',
+      isLate: false,
+      routeStopIndex: 0,
+      deliveredAt: nowIso,
+      driverId: order.driverId || collectorId,
+      driver: { ...(order.driver || {}), id: order.driverId || collectorId, name: order.driver?.name || collectorName }
+    });
+    return getOrderById(order.id);
+  }
+
+  // Vérification anti-vol : pour une commande ESPÈCES, exiger soit le QR Espèces scellé, soit le PIN client 4 chiffres
+  const pinMatch = String(cashPin || '').replace(/\D/g, '').trim() === String(order.cashConfirmCode || '').trim();
+  const sealMatch = Boolean(scannedSeal && verifyOrderQrSeal(order, scannedSeal));
+  if (!pinMatch && !sealMatch && !allowAdminBypass) {
+    throw new Error('Certification espèces requise : scannez le QR Espèces du client ou saisissez son code PIN à 4 chiffres.');
+  }
+
+  // Calcul strict au centime près (zéro erreur flottante)
+  const expectedCents = Math.round(Number(order.total || 0) * 100);
+  let receivedVal = cashReceivedFromClient != null && cashReceivedFromClient !== ''
+    ? Number(cashReceivedFromClient)
+    : (order.cashClientBill >= order.total ? order.cashClientBill : order.total);
+  if (!Number.isFinite(receivedVal) || receivedVal < 0) receivedVal = order.total;
+  const receivedCents = Math.round(receivedVal * 100);
+  if (receivedCents < expectedCents) {
+    throw new Error(`Somme reçue (${(receivedCents / 100).toFixed(2).replace('.', ',')} €) inférieure au total dû (${(expectedCents / 100).toFixed(2).replace('.', ',')} €).`);
+  }
+  const changeCents = receivedCents - expectedCents;
+  const expectedEuros = Number((expectedCents / 100).toFixed(2));
+  const receivedEuros = Number((receivedCents / 100).toFixed(2));
+  const changeEuros = Number((changeCents / 100).toFixed(2));
+
+  const certMethod = sealMatch ? 'QR_SEAL' : (pinMatch ? 'CLIENT_PIN' : 'ADMIN_AUDIT');
+  const certHash = vault.createCashCertHash([
+    order.orderNumber, collectorId, collectorName, expectedCents, receivedCents, changeCents, certMethod, nowIso
+  ]);
+
+  await updateOrderFields(order.id, {
+    status: 'DELIVERED',
+    isLate: false,
+    routeStopIndex: 0,
+    deliveredAt: nowIso,
+    driverId: collectorId,
+    driver: { ...(order.driver || {}), id: collectorId, name: collectorName, phone: driverUser?.phone || order.driver?.phone || '' },
+    cashCollected: expectedEuros,
+    cashReceivedFromClient: receivedEuros,
+    cashChangeReturned: changeEuros,
+    cashCollectedAt: nowIso,
+    cashCollectedById: collectorId,
+    cashCollectedByName: collectorName,
+    cashCertHash: certHash
+  });
+  return getOrderById(order.id);
+}
+
+function mapCashHandover(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    receiptNumber: r.receipt_number,
+    driverId: r.driver_id,
+    driverName: r.driver_name,
+    expectedAmount: Number(Number(r.expected_amount || 0).toFixed(2)),
+    handedAmount: Number(Number(r.handed_amount || 0).toFixed(2)),
+    discrepancy: Number(Number(r.discrepancy || 0).toFixed(2)),
+    floatBefore: Number(Number(r.float_before || 0).toFixed(2)),
+    floatAfter: Number(Number(r.float_after || 0).toFixed(2)),
+    ordersCount: Number(r.orders_count || 0),
+    orderIds: JSON.parse(r.order_ids_json || '[]'),
+    orderNumbers: JSON.parse(r.order_numbers_json || '[]'),
+    status: r.status,
+    certHash: r.cert_hash,
+    notes: r.notes || '',
+    verifiedBy: r.verified_by || 'ADMINSHOP',
+    createdAt: r.created_at,
+    dateLabel: formatParisDate(r.created_at),
+    timeLabel: formatParisTime(r.created_at)
+  };
+}
+
+async function getCashReconciliation({ restaurantId = 'all', limitHandovers = 50 } = {}) {
+  const db = getDb();
+  const [drivers, allCashRows, handoverRows] = await Promise.all([
+    getDriversFleet(),
+    (restaurantId && restaurantId !== 'all')
+      ? db.all("SELECT * FROM orders WHERE restaurant_id = ? AND payment_status = 'CASH_ON_DELIVERY' AND status != 'CANCELLED' ORDER BY created_at DESC LIMIT 600", [restaurantId])
+      : db.all("SELECT * FROM orders WHERE payment_status = 'CASH_ON_DELIVERY' AND status != 'CANCELLED' ORDER BY created_at DESC LIMIT 600"),
+    db.all('SELECT * FROM driver_cash_handovers ORDER BY created_at DESC LIMIT ?', [limitHandovers])
+  ]);
+
+  const cashOrders = await Promise.all(allCashRows.map(r => mapOrder(r, false)));
+  const handovers = handoverRows.map(mapCashHandover);
+
+  const driverMap = new Map();
+  for (const d of drivers) {
+    driverMap.set(d.id, {
+      driverId: d.id,
+      driverName: d.fullName || d.username || 'Livreur WS',
+      driverPhone: d.phone || '',
+      driverOnline: Boolean(d.driverOnline),
+      cashFloat: Number(Number(d.driverCashFloat || 0).toFixed(2)),
+      inProgressCashCount: 0,
+      inProgressCashToCollectCents: 0,
+      inProgressChangeToPrepareCents: 0,
+      unsettledCashCount: 0,
+      unsettledCashCents: 0,
+      settledCashCount: 0,
+      settledCashCents: 0,
+      shortageCents: 0,
+      handoversCount: 0,
+      unsettledOrders: [],
+      inProgressOrders: []
+    });
+  }
+
+  const ensureEntry = (id, name) => {
+    const key = id || 'unassigned';
+    if (!driverMap.has(key)) {
+      driverMap.set(key, {
+        driverId: key,
+        driverName: name || (key === 'unassigned' ? 'Non attribué / Comptoir' : 'Livreur'),
+        driverPhone: '',
+        driverOnline: false,
+        cashFloat: 0,
+        inProgressCashCount: 0,
+        inProgressCashToCollectCents: 0,
+        inProgressChangeToPrepareCents: 0,
+        unsettledCashCount: 0,
+        unsettledCashCents: 0,
+        settledCashCount: 0,
+        settledCashCents: 0,
+        shortageCents: 0,
+        handoversCount: 0,
+        unsettledOrders: [],
+        inProgressOrders: []
+      });
+    }
+    return driverMap.get(key);
+  };
+
+  for (const o of cashOrders) {
+    const dId = o.cashCollectedById || o.driverId || o.driver?.id || (o.fulfillmentType === 'pickup' ? 'counter' : 'unassigned');
+    const dName = o.cashCollectedByName || o.driver?.name || (o.fulfillmentType === 'pickup' ? 'Caisse Comptoir (Click & Collect)' : 'Non attribué');
+    const rec = ensureEntry(dId, dName);
+    const totalCents = Math.round(Number(o.total || 0) * 100);
+    const changePrepCents = Math.round(Number(o.cashChangeToPrepare || 0) * 100);
+
+    if (o.status === 'DELIVERED') {
+      if (o.cashSettled) {
+        rec.settledCashCount += 1;
+        rec.settledCashCents += totalCents;
+      } else {
+        rec.unsettledCashCount += 1;
+        rec.unsettledCashCents += totalCents;
+        rec.unsettledOrders.push({
+          id: o.id,
+          orderNumber: o.orderNumber,
+          restaurantName: o.restaurantName,
+          customerName: o.customerName,
+          total: o.total,
+          cashReceivedFromClient: o.cashReceivedFromClient || o.total,
+          cashChangeReturned: o.cashChangeReturned || 0,
+          cashCertHash: o.cashCertHash || null,
+          cashQrSeal: o.cashQrSeal || null,
+          collectedAt: o.cashCollectedAt || o.deliveredAt || o.createdAt,
+          dateLabel: formatParisDate(o.cashCollectedAt || o.deliveredAt || o.createdAt),
+          timeLabel: formatParisTime(o.cashCollectedAt || o.deliveredAt || o.createdAt),
+          certified: Boolean(o.cashCertHash)
+        });
+      }
+    } else {
+      rec.inProgressCashCount += 1;
+      rec.inProgressCashToCollectCents += totalCents;
+      rec.inProgressChangeToPrepareCents += changePrepCents;
+      rec.inProgressOrders.push({
+        id: o.id,
+        orderNumber: o.orderNumber,
+        restaurantName: o.restaurantName,
+        customerName: o.customerName,
+        status: o.status,
+        total: o.total,
+        cashClientBill: o.cashClientBill || 0,
+        cashChangeToPrepare: o.cashChangeToPrepare || 0,
+        cashQrSeal: o.cashQrSeal || null,
+        timeLabel: formatParisTime(o.createdAt)
+      });
+    }
+  }
+
+  for (const h of handovers) {
+    const rec = ensureEntry(h.driverId, h.driverName);
+    rec.handoversCount += 1;
+    const discCents = Math.round(Number(h.discrepancy || 0) * 100);
+    if (discCents < 0) rec.shortageCents += discCents;
+  }
+
+  const driverSummaries = [...driverMap.values()].map(r => {
+    const floatCents = Math.round(r.cashFloat * 100);
+    const totalCashOnHandCents = floatCents + r.unsettledCashCents;
+    return {
+      driverId: r.driverId,
+      driverName: r.driverName,
+      driverPhone: r.driverPhone,
+      driverOnline: r.driverOnline,
+      cashFloat: Number((floatCents / 100).toFixed(2)),
+      inProgressCashCount: r.inProgressCashCount,
+      inProgressCashToCollect: Number((r.inProgressCashToCollectCents / 100).toFixed(2)),
+      inProgressChangeToPrepare: Number((r.inProgressChangeToPrepareCents / 100).toFixed(2)),
+      unsettledCashCount: r.unsettledCashCount,
+      unsettledCashAmount: Number((r.unsettledCashCents / 100).toFixed(2)),
+      settledCashCount: r.settledCashCount,
+      settledCashAmount: Number((r.settledCashCents / 100).toFixed(2)),
+      totalCashOnHand: Number((totalCashOnHandCents / 100).toFixed(2)),
+      amountDueToRestaurant: Number((r.unsettledCashCents / 100).toFixed(2)),
+      shortageTotal: Number((r.shortageCents / 100).toFixed(2)),
+      handoversCount: r.handoversCount,
+      floatWarning: r.inProgressChangeToPrepareCents > totalCashOnHandCents,
+      unsettledOrders: r.unsettledOrders,
+      inProgressOrders: r.inProgressOrders
+    };
+  }).sort((a, b) => b.amountDueToRestaurant - a.amountDueToRestaurant || b.inProgressCashToCollect - a.inProgressCashToCollect);
+
+  const realDriversOnly = driverSummaries.filter(d => d.driverId !== 'unassigned' && d.driverId !== 'counter');
+  const totals = {
+    unsettledCashAmount: Number(driverSummaries.reduce((s, d) => s + d.amountDueToRestaurant, 0).toFixed(2)),
+    inProgressCashToCollect: Number(driverSummaries.reduce((s, d) => s + d.inProgressCashToCollect, 0).toFixed(2)),
+    inProgressChangeToPrepare: Number(driverSummaries.reduce((s, d) => s + d.inProgressChangeToPrepare, 0).toFixed(2)),
+    totalCashOnHandDrivers: Number(realDriversOnly.reduce((s, d) => s + d.totalCashOnHand, 0).toFixed(2)),
+    totalFloatDrivers: Number(realDriversOnly.reduce((s, d) => s + d.cashFloat, 0).toFixed(2)),
+    settledCashAmount: Number(driverSummaries.reduce((s, d) => s + d.settledCashAmount, 0).toFixed(2)),
+    shortageTotal: Number(driverSummaries.reduce((s, d) => s + d.shortageTotal, 0).toFixed(2)),
+    shortagesCount: handovers.filter(h => h.status === 'SHORTAGE_ALERT').length,
+    exactHandoversCount: handovers.filter(h => h.status === 'CERTIFIED_EXACT').length
+  };
+
+  return { drivers: driverSummaries, totals, handovers };
+}
+
+async function getDriverCashSummary(driverId) {
+  const rec = await getCashReconciliation({ restaurantId: 'all', limitHandovers: 15 });
+  const mine = rec.drivers.find(d => d.driverId === driverId) || {
+    driverId, driverName: 'Livreur WS', cashFloat: 0,
+    inProgressCashCount: 0, inProgressCashToCollect: 0, inProgressChangeToPrepare: 0,
+    unsettledCashCount: 0, unsettledCashAmount: 0, settledCashCount: 0, settledCashAmount: 0,
+    totalCashOnHand: 0, amountDueToRestaurant: 0, shortageTotal: 0, floatWarning: false,
+    unsettledOrders: [], inProgressOrders: []
+  };
+  return mine;
+}
+
+async function recordDriverCashHandover({ driverId, handedAmount, newFloat = null, notes = '', verifiedBy = 'ADMINSHOP' }) {
+  const db = getDb();
+  const handedNum = Number(handedAmount);
+  if (!Number.isFinite(handedNum) || handedNum < 0) {
+    throw new Error('Indiquez un montant remis valide (en euros).');
+  }
+  const drvRow = (driverId !== 'unassigned' && driverId !== 'counter')
+    ? await db.get('SELECT * FROM users WHERE id = ?', [driverId])
+    : null;
+  const driverName = drvRow?.full_name || (driverId === 'counter' ? 'Caisse Comptoir' : 'Non attribué');
+  const floatBefore = Number(Number(drvRow?.driver_cash_float || 0).toFixed(2));
+
+  const unsettledRows = await db.all(`
+    SELECT * FROM orders
+    WHERE payment_status = 'CASH_ON_DELIVERY'
+      AND status = 'DELIVERED'
+      AND COALESCE(cash_settled, 0) = 0
+      AND (cash_collected_by_id = ? OR (cash_collected_by_id IS NULL AND driver_id = ?) OR (? = 'counter' AND fulfillment_type = 'pickup' AND driver_id IS NULL))
+    ORDER BY created_at ASC
+  `, [driverId, driverId, driverId]);
+
+  if (!unsettledRows.length) {
+    throw new Error('Aucune commande espèces livrée en attente de remise pour ce livreur.');
+  }
+
+  const expectedCents = unsettledRows.reduce((s, r) => s + Math.round(Number(r.total || 0) * 100), 0);
+  const handedCents = Math.round(handedNum * 100);
+  const discrepancyCents = handedCents - expectedCents;
+  const expectedAmount = Number((expectedCents / 100).toFixed(2));
+  const cleanHanded = Number((handedCents / 100).toFixed(2));
+  const discrepancy = Number((discrepancyCents / 100).toFixed(2));
+  const status = discrepancyCents === 0 ? 'CERTIFIED_EXACT' : (discrepancyCents < 0 ? 'SHORTAGE_ALERT' : 'OVERAGE');
+
+  const store = await getStore();
+  const nextNum = (Number(store.cashHandoverCounter) || 0) + 1;
+  store.cashHandoverCounter = nextNum;
+  await db.run(`
+    INSERT INTO store_settings (key, value) VALUES (?, ?)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+  `, ['config', JSON.stringify(encryptStoreForPersistence(store))]);
+
+  const id = 'csh-' + uuidv4().slice(0, 8);
+  const receiptNumber = `WS-CSH-${String(nextNum).padStart(4, '0')}`;
+  const nowIso = new Date().toISOString();
+  const orderIds = unsettledRows.map(r => r.id);
+  const orderNumbers = unsettledRows.map(r => r.order_number);
+  const certHash = vault.createCashCertHash([
+    receiptNumber, driverId, driverName, expectedCents, handedCents, discrepancyCents, orderNumbers.join(','), nowIso
+  ]);
+
+  let floatAfter = floatBefore;
+  if (drvRow && newFloat != null && newFloat !== '' && Number.isFinite(Number(newFloat)) && Number(newFloat) >= 0) {
+    floatAfter = Number((Math.round(Number(newFloat) * 100) / 100).toFixed(2));
+    await db.run('UPDATE users SET driver_cash_float = ? WHERE id = ?', [floatAfter, driverId]);
+  }
+
+  await db.run(`
+    INSERT INTO driver_cash_handovers (
+      id, receipt_number, driver_id, driver_name, expected_amount, handed_amount, discrepancy,
+      float_before, float_after, orders_count, order_ids_json, order_numbers_json,
+      status, cert_hash, notes, verified_by, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `, [
+    id, receiptNumber, driverId, driverName, expectedAmount, cleanHanded, discrepancy,
+    floatBefore, floatAfter, orderIds.length, JSON.stringify(orderIds), JSON.stringify(orderNumbers),
+    status, certHash, clip(notes, 300), clip(verifiedBy, 60), nowIso
+  ]);
+
+  for (const oid of orderIds) {
+    await db.run('UPDATE orders SET cash_settled = 1, cash_handover_id = ? WHERE id = ?', [id, oid]);
+  }
+
+  const handover = mapCashHandover(await db.get('SELECT * FROM driver_cash_handovers WHERE id = ?', [id]));
+  const reconciliation = await getCashReconciliation();
+  return { handover, reconciliation };
 }
 
 // --- FLOTTE & LIVREURS ---
@@ -2187,9 +2685,10 @@ async function getOrdersForExport(opts = {}) {
 async function getAdvancedAnalytics(opts = {}) {
   const norm = typeof opts === 'object' && opts !== null ? opts : { period: opts };
   const { period = 'service', restaurantId = 'all', restaurantIds = null, fromDate = null, toDate = null } = norm;
-  const [{ orders: allInWindow, serviceStartedAt, period: p }, allUsers] = await Promise.all([
+  const [{ orders: allInWindow, serviceStartedAt, period: p }, allUsers, cashReconciliation] = await Promise.all([
     getOrdersInWindow({ period, restaurantId, restaurantIds, fromDate, toDate, includeCancelled: true }),
-    getDb().all('SELECT id, email, phone, full_name FROM users')
+    getDb().all('SELECT id, email, phone, full_name, driver_cash_float FROM users'),
+    getCashReconciliation({ restaurantId })
   ]);
 
   const userEmailMap = new Map(allUsers.map(u => [u.id, u.email || '']));
@@ -2298,20 +2797,32 @@ async function getAdvancedAnalytics(opts = {}) {
     prevC.restCounts[rn] = (prevC.restCounts[rn] || 0) + 1;
     customerMap.set(cKey, prevC);
 
-    // Ventilation livreurs
-    if (o.fulfillmentType !== 'pickup' && (o.driverId || o.driver?.name)) {
-      const dKey = o.driverId || o.driver?.name;
-      const dName = o.driver?.name || 'Livreur';
+    // Ventilation livreurs (incluant certification espèces & monnaie sur soi)
+    if (o.fulfillmentType !== 'pickup' && (o.cashCollectedById || o.driverId || o.driver?.name)) {
+      const dKey = o.cashCollectedById || o.driverId || o.driver?.name;
+      const dName = o.cashCollectedByName || o.driver?.name || 'Livreur';
       const prevD = driverMap.get(dKey) || {
-        driverId: o.driverId || null, driverName: dName,
+        driverId: o.cashCollectedById || o.driverId || null, driverName: dName,
         deliveriesCount: 0, deliveredCount: 0,
-        totalCollected: 0, cashToHandIn: 0, onlineCollected: 0, deliveryFeesGenerated: 0
+        totalCollected: 0, cashToHandIn: 0, cashSettledAmount: 0, cashUnsettledAmount: 0,
+        cashInProgressAmount: 0, cashChangeToPrepare: 0,
+        onlineCollected: 0, deliveryFeesGenerated: 0
       };
       prevD.deliveriesCount += 1;
       if (o.status === 'DELIVERED') prevD.deliveredCount += 1;
       prevD.totalCollected = Number((prevD.totalCollected + tot).toFixed(2));
-      if (ch === 'cash') prevD.cashToHandIn = Number((prevD.cashToHandIn + tot).toFixed(2));
-      else prevD.onlineCollected = Number((prevD.onlineCollected + tot).toFixed(2));
+      if (ch === 'cash') {
+        prevD.cashToHandIn = Number((prevD.cashToHandIn + tot).toFixed(2));
+        if (o.status === 'DELIVERED') {
+          if (o.cashSettled) prevD.cashSettledAmount = Number((prevD.cashSettledAmount + tot).toFixed(2));
+          else prevD.cashUnsettledAmount = Number((prevD.cashUnsettledAmount + tot).toFixed(2));
+        } else {
+          prevD.cashInProgressAmount = Number((prevD.cashInProgressAmount + tot).toFixed(2));
+          prevD.cashChangeToPrepare = Number((prevD.cashChangeToPrepare + Number(o.cashChangeToPrepare || 0)).toFixed(2));
+        }
+      } else {
+        prevD.onlineCollected = Number((prevD.onlineCollected + tot).toFixed(2));
+      }
       prevD.deliveryFeesGenerated = Number((prevD.deliveryFeesGenerated + fee).toFixed(2));
       driverMap.set(dKey, prevD);
     }
@@ -2391,7 +2902,18 @@ async function getAdvancedAnalytics(opts = {}) {
     .slice(0, 12)
     .map(pr => ({ ...pr, sharePct: grossSubtotal > 0 ? Math.round((pr.revenue / grossSubtotal) * 100) : 0 }));
 
-  const driverBreakdown = [...driverMap.values()].sort((a, b) => b.deliveriesCount - a.deliveriesCount);
+  const cashByDrv = new Map((cashReconciliation.drivers || []).map(d => [d.driverId, d]));
+  const driverBreakdown = [...driverMap.values()].map(d => {
+    const live = cashByDrv.get(d.driverId);
+    const cashFloat = live ? live.cashFloat : 0;
+    const liveUnsettled = live ? live.amountDueToRestaurant : d.cashUnsettledAmount;
+    return {
+      ...d,
+      cashFloat,
+      totalCashOnHand: live ? live.totalCashOnHand : Number((cashFloat + liveUnsettled).toFixed(2)),
+      shortageTotal: live ? live.shortageTotal : 0
+    };
+  }).sort((a, b) => b.deliveriesCount - a.deliveriesCount);
 
   const detailedLedger = orders.slice(0, 250).map(o => ({
     id: o.id,
@@ -2406,7 +2928,17 @@ async function getAdvancedAnalytics(opts = {}) {
     fulfillmentType: o.fulfillmentType,
     paymentMethod: o.paymentMethod,
     paymentChannel: classifyPaymentChannel(o),
-    driverName: o.driver?.name || '',
+    driverId: o.cashCollectedById || o.driverId || null,
+    driverName: o.cashCollectedByName || o.driver?.name || '',
+    cashExpected: o.cashExpected || 0,
+    cashClientBill: o.cashClientBill || 0,
+    cashChangeToPrepare: o.cashChangeToPrepare || 0,
+    cashCollected: o.cashCollected || 0,
+    cashReceivedFromClient: o.cashReceivedFromClient || 0,
+    cashChangeReturned: o.cashChangeReturned || 0,
+    cashCertHash: o.cashCertHash || null,
+    cashSettled: Boolean(o.cashSettled),
+    cashQrSeal: o.cashQrSeal || null,
     subtotal: o.subtotal,
     discounts: Number(((o.promoDiscount || 0) + (o.loyaltyDiscount || 0)).toFixed(2)),
     netProducts: Number(Math.max(0, o.total - o.deliveryFee).toFixed(2)),
@@ -2468,6 +3000,7 @@ async function getAdvancedAnalytics(opts = {}) {
     },
     detailedLedger,
     driverBreakdown,
+    cashReconciliation,
     hourly,
     busiestHour,
     quietestHour,
@@ -2575,6 +3108,7 @@ module.exports = {
   getPromoCodes, validatePromoCode, upsertPromoCode, togglePromoCode, deletePromoCode,
   getUserLoyalty, adjustUserLoyaltyPoints, quoteOrder,
   createOrder, markOrderPaidAtomic, acceptOrderAtomic, rejectOrderAtomic, updateOrderFields, addOrderMessage,
+  computeOrderQrSeal, verifyOrderQrSeal, certifyCashDelivery, setDriverCashFloat, getCashReconciliation, getDriverCashSummary, recordDriverCashHandover,
   createDriverAccount, getDriversFleet, getUserById, updateDriverPresence, getDriverCarriedOrders,
   getOrderById, getOrderByTicketToken, getOrderByClientToken, getOrderByStripeSession,
   getUserOrders, getRecentPaidOrders, getActiveKitchenAndScheduledOrders, getDriverActiveOrders,

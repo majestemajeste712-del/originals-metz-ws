@@ -79,6 +79,26 @@ function isValidBic(bic) {
   return /^[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(clean);
 }
 
+function signQrSeal(parts = []) {
+  const payload = (Array.isArray(parts) ? parts : [parts]).map(v => String(v ?? '')).join('|');
+  return crypto.createHmac('sha256', getKey()).update('qr-seal:' + payload).digest('hex').slice(0, 16).toUpperCase();
+}
+
+function verifyQrSeal(parts = [], providedSeal = '') {
+  const clean = String(providedSeal || '').trim().toUpperCase();
+  if (!clean || clean.length !== 16) return false;
+  const expected = signQrSeal(parts);
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(clean, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function createCashCertHash(parts = []) {
+  const payload = (Array.isArray(parts) ? parts : [parts]).map(v => String(v ?? '')).join('|');
+  return 'WS-CERT-' + crypto.createHmac('sha256', getKey()).update('cash-cert:' + payload).digest('hex').slice(0, 12).toUpperCase();
+}
+
 module.exports = {
   encryptSecret,
   decryptSecret,
@@ -86,5 +106,8 @@ module.exports = {
   formatIban,
   maskIban,
   isValidIban,
-  isValidBic
+  isValidBic,
+  signQrSeal,
+  verifyQrSeal,
+  createCashCertHash
 };

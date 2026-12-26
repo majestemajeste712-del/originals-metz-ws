@@ -76,6 +76,10 @@ let adminCommonTickets = [];
 let adminNotifications = [];
 let unreadNotifications = 0;
 let adminFleet = null;
+let adminCashRec = null;
+let cashHandoverTargetDriver = null;
+let cashCompleteOrderCtx = null;
+let cashModalQrScanner = null;
 let adminOrderFilter = 'all';
 let analyticsPeriod = 'service';
 let accSubTab = 'overview';
@@ -499,14 +503,22 @@ async function routeByRoleAndUrl() {
     hideAllViews();
     document.getElementById('viewDriver').style.display = 'block';
     connectRoleSSE('driver');
-    await driverScanAndAddTicket(qTicket);
+    await driverScanAndAddTicket(qTicket, {
+      pm: params.get('pm') || '',
+      amt: params.get('amt') || '',
+      seal: params.get('seal') || ''
+    });
     history.replaceState({}, '', '/');
     return;
   }
   if (qComplete && ws === 'driver') {
     hideAllViews();
     document.getElementById('viewDriver').style.display = 'block';
-    await completeOrderByClientToken(qComplete);
+    await completeOrderByClientToken(qComplete, {
+      pm: params.get('pm') || '',
+      pin: params.get('pin') || '',
+      seal: params.get('seal') || ''
+    });
     history.replaceState({}, '', '/');
     await loadDriverOrders();
     return;
@@ -982,7 +994,40 @@ async function refreshCheckoutQuote() {
     document.getElementById('coLoyRow').style.display = q.loyaltyDiscount > 0 ? 'flex' : 'none';
     document.getElementById('coLoyDisc').textContent = '-' + euro(q.loyaltyDiscount);
     document.getElementById('coPtsEarn').textContent = q.pointsToEarn > 0 ? `+${q.pointsToEarn} points fidélité WS offerts` : '';
+    updateCheckoutCashPreview();
   } catch (err) { document.getElementById('coErr').textContent = err.message; }
+}
+
+function getSelectedCashBill() {
+  const sel = document.getElementById('coCashChange')?.value || '0';
+  if (sel === 'custom') {
+    const v = Number(document.getElementById('coCashCustomBill')?.value || 0);
+    return Number.isFinite(v) && v > 0 ? Number(v.toFixed(2)) : 0;
+  }
+  const n = Number(sel);
+  return Number.isFinite(n) && n > 0 ? Number(n.toFixed(2)) : 0;
+}
+
+function updateCheckoutCashPreview() {
+  const sel = document.getElementById('coCashChange')?.value || '0';
+  const customEl = document.getElementById('coCashCustomBill');
+  if (customEl) customEl.style.display = sel === 'custom' ? 'block' : 'none';
+  const prev = document.getElementById('coCashChangePreview');
+  if (!prev) return;
+  const total = Number(lastQuote?.total || 0);
+  const bill = getSelectedCashBill();
+  if (!bill) {
+    prev.textContent = total > 0 ? `Compte exact : vous réglez ${euro(total)} au livreur.` : '';
+    return;
+  }
+  if (bill < total) {
+    prev.textContent = `Billet (${euro(bill)}) inférieur au total (${euro(total)}) — choisissez un billet supérieur ou compte exact.`;
+    return;
+  }
+  const change = Number(((Math.round(bill * 100) - Math.round(total * 100)) / 100).toFixed(2));
+  prev.textContent = change > 0
+    ? `Billet de ${euro(bill)} → le livreur préparera exactement ${euro(change)} de monnaie.`
+    : `Compte exact : ${euro(total)} (0,00 € de monnaie).`;
 }
 
 function setSchedMode(m) {
@@ -996,11 +1041,12 @@ function pickPay(el) {
   el.classList.add('active');
   selectedPay = el.dataset.pm;
   document.getElementById('cashChangeWrap').style.display = selectedPay === 'cash' ? 'block' : 'none';
+  if (selectedPay === 'cash') updateCheckoutCashPreview();
   const btn = document.getElementById('coPayBtn');
   const hint = document.getElementById('coPayHint');
-  if (selectedPay === 'cash') { btn.textContent = 'Confirmer la commande (Espèces)'; hint.textContent = 'Vous réglez en espèces au livreur ou au comptoir.'; }
+  if (selectedPay === 'cash') { btn.textContent = 'Confirmer la commande (Espèces)'; hint.textContent = 'QR Espèces certifié + code PIN 4 chiffres générés à la validation.'; }
   else if (selectedPay === 'bank_rib') { btn.textContent = 'Afficher le RIB et commander'; hint.textContent = 'Validation dès réception du virement bancaire.'; }
-  else { btn.textContent = 'Payer et commander'; hint.textContent = store?.paymentProvider === 'test' ? 'Mode Test gratuit (0 € prélevé).' : 'Paiement en ligne sécurisé.'; }
+  else { btn.textContent = 'Payer et commander'; hint.textContent = store?.paymentProvider === 'test' ? 'Mode Test gratuit (0 € prélevé) • QR Payé en ligne.' : 'Paiement en ligne sécurisé • QR Payé en ligne.'; }
 }
 
 async function submitCheckout() {
@@ -1009,6 +1055,7 @@ async function submitCheckout() {
   const btn = document.getElementById('coPayBtn');
   btn.disabled = true;
   try {
+    const cashBill = selectedPay === 'cash' ? getSelectedCashBill() : 0;
     const res = await api('/api/orders/checkout', {
       method: 'POST',
       body: JSON.stringify({
@@ -1020,7 +1067,8 @@ async function submitCheckout() {
         promoCode: document.getElementById('coPromoInput').value.trim(),
         loyaltyRewardId: document.getElementById('coLoyaltySelect')?.value || '',
         paymentMethod: selectedPay,
-        cashChangeFor: selectedPay === 'cash' ? document.getElementById('coCashChange').value : ''
+        cashClientBill: cashBill,
+        cashChangeFor: cashBill > 0 ? `billet de ${euro(cashBill)}` : ''
       })
     });
     if (res.redirectUrl) { window.location.href = res.redirectUrl; return; }
@@ -1334,6 +1382,41 @@ function renderTrackedOrder() {
   document.getElementById('trLoyRow').style.display = o.loyaltyDiscount > 0 ? 'flex' : 'none';
   document.getElementById('trLoyVal').textContent = '-' + euro(o.loyaltyDiscount);
   document.getElementById('trPtsEarned').textContent = o.loyaltyPointsEarned > 0 ? `+${o.loyaltyPointsEarned} pts fidélité crédités` : '';
+  const isCash = o.paymentChannel === 'cash' || o.paymentStatus === 'CASH_ON_DELIVERY';
+  const qrTheme = o.qrTheme || (isCash ? 'cash' : (o.paymentChannel === 'rib' ? 'rib' : 'online'));
+  document.getElementById('trTotalLabel').textContent = isCash ? 'Total à régler (Espèces)' : 'Total payé';
+  const qrFooter = document.getElementById('trQrFooter');
+  if (qrFooter) qrFooter.className = `receipt-qr-footer qr-${qrTheme}`;
+  const qrBadge = document.getElementById('trQrPayBadge');
+  if (qrBadge) {
+    qrBadge.className = `qr-mode-badge ${qrTheme}`;
+    qrBadge.textContent = o.qrPaymentLabel || (isCash ? `QR ESPÈCES • À ENCAISSER ${euro(o.total)}` : 'QR PAYÉ EN LIGNE • 0,00 €');
+  }
+  const pinBox = document.getElementById('trCashPinBox');
+  if (pinBox) {
+    pinBox.style.display = isCash ? 'block' : 'none';
+    if (isCash) {
+      document.getElementById('trCashPinVal').textContent = o.cashConfirmCode || '----';
+      document.getElementById('trCashBillInfo').textContent = o.cashClientBill > o.total
+        ? `Billet prévu : ${euro(o.cashClientBill)} • Monnaie à recevoir : ${euro(o.cashChangeToPrepare)}`
+        : `Montant exact à régler : ${euro(o.total)}`;
+    }
+  }
+  const qrNote = document.getElementById('trQrNote');
+  if (qrNote) {
+    qrNote.textContent = isCash
+      ? `Présentez ce QR Espèces (ou votre code ${o.cashConfirmCode || ''}) au livreur UNIQUEMENT après avoir payé ${euro(o.total)} et reçu votre monnaie.`
+      : 'Commande déjà payée en ligne (0,00 € à régler au livreur) — QR de clôture livraison.';
+  }
+  const sealEl = document.getElementById('trQrSealVal');
+  if (sealEl) sealEl.textContent = o.cashQrSeal ? `Sceau cryptographique : ${o.cashQrSeal}` : '';
+  const certBanner = document.getElementById('trCashCertBanner');
+  if (certBanner) {
+    if (isCash && o.cashCertHash) {
+      certBanner.style.display = 'block';
+      certBanner.innerHTML = `<strong>✓ Encaissement espèces certifié au centime près</strong><br/>Livreur : <strong>${esc(o.cashCollectedByName || o.driver?.name || 'Livreur WS')}</strong> • Encaissé : <strong>${euro(o.cashCollected || o.total)}</strong> (Reçu ${euro(o.cashReceivedFromClient || o.total)} • Monnaie rendue ${euro(o.cashChangeReturned || 0)})<br/>Certificat : <code>${esc(o.cashCertHash)}</code>`;
+    } else certBanner.style.display = 'none';
+  }
   if (o.clientQrDataUrl) document.getElementById('trClientQr').src = o.clientQrDataUrl;
   renderChatFeed('trChatFeed', o.messages || [], 'client');
 }
@@ -1401,6 +1484,7 @@ async function loadAdminState() {
   adminAnalytics = data.analytics || null;
   adminCommonTickets = data.commonTickets || [];
   adminFleet = data.fleet || null;
+  adminCashRec = data.cashReconciliation || data.analytics?.cashReconciliation || null;
   reviews = data.reviews || [];
   adminNotifications = data.notifications || [];
   unreadNotifications = data.unreadNotifications || 0;
@@ -1412,6 +1496,7 @@ async function loadAdminState() {
   renderAdminRestaurants();
   renderAdminFleet();
   renderAdminAnalytics();
+  renderAdminCashReconciliation();
   renderCommonTickets();
   renderAdminMenu();
   renderAdminPromosAndReviews();
@@ -1696,8 +1781,10 @@ function renderAdminOrders() {
         </div>
         <div style="background:var(--surface-2);border-radius:10px;padding:10px;font-size:13px;">
           ${o.items.map(it => `<div style="margin-bottom:4px;"><strong>${it.qty}x ${esc(it.name)}</strong> (${euro(it.price * it.qty)})${it.instructions ? `<div style="color:var(--amber);font-size:11.5px;">${esc(it.instructions)}</div>` : ''}</div>`).join('')}
-          <div style="border-top:1px solid var(--border);margin-top:6px;padding-top:6px;display:flex;justify-content:space-between;font-weight:700;">
-            <span>${o.paymentStatus === 'CASH_ON_DELIVERY' ? 'Espèces' : esc(o.paymentMethod)}</span><span>${euro(o.total)}</span>
+          <div style="border-top:1px solid var(--border);margin-top:6px;padding-top:6px;display:flex;justify-content:space-between;align-items:center;font-weight:700;gap:6px;flex-wrap:wrap;">
+            <span>${o.paymentStatus === 'CASH_ON_DELIVERY'
+              ? `<span style="color:var(--amber);">ESPÈCES${o.cashClientBill > o.total ? ` (billet ${euro(o.cashClientBill)} → monnaie ${euro(o.cashChangeToPrepare)})` : ' (exact)'}</span>${o.cashCertHash ? ` <span class="pill pill-open" style="font-size:10px;padding:1px 6px;">✓ Certifié ${o.cashSettled ? '• Remis' : '• À remettre'}</span>` : ''}`
+              : esc(o.paymentMethod)}</span><span>${euro(o.total)}</span>
           </div>
         </div>
         <div style="display:flex;gap:7px;flex-wrap:wrap;">
@@ -1747,12 +1834,13 @@ async function adminConfirmPayment(id) {
 // --- COMPTABILITÉ ULTRA AVANCÉE + TICKET COMMUN + TICKET Z ---
 function setAccSubTab(sub) {
   accSubTab = sub;
-  ['overview', 'clients', 'tickets', 'calc'].forEach(k => {
+  ['overview', 'cash', 'clients', 'tickets', 'calc'].forEach(k => {
     const p = document.getElementById('accPane-' + k);
     const b = document.getElementById('accSubBtn-' + k);
     if (p) p.style.display = k === sub ? 'block' : 'none';
     if (b) b.classList.toggle('active', k === sub);
   });
+  if (sub === 'cash') refreshCashReconciliation(false);
 }
 
 function setAnalyticsPeriod(p) {
@@ -1776,7 +1864,9 @@ async function loadAdminAnalytics() {
   if (csvBtn) csvBtn.href = `/api/admin/export/orders.csv?${qs}&token=${encodeURIComponent(token)}`;
   try {
     adminAnalytics = await api(`/api/admin/analytics?${qs}`);
+    if (adminAnalytics?.cashReconciliation) adminCashRec = adminAnalytics.cashReconciliation;
     renderAdminAnalytics();
+    renderAdminCashReconciliation();
   } catch {}
 }
 
@@ -1916,11 +2006,13 @@ function renderAdminAnalytics() {
     ].map(mk).join('') + '</div>';
   }
 
-  // 4. Caisse livreurs
+  // 4. Caisse livreurs (avec fond de caisse & argent sur lui)
   const drvList = a.driverBreakdown || [];
-  document.getElementById('analyticsDriversTotalCash').textContent = `${euro(drvList.reduce((s, d) => s + d.cashToHandIn, 0))} espèces`;
+  const liveRec = a.cashReconciliation || adminCashRec;
+  const dueSum = liveRec?.totals?.unsettledCashAmount ?? drvList.reduce((s, d) => s + (d.cashUnsettledAmount ?? d.cashToHandIn), 0);
+  document.getElementById('analyticsDriversTotalCash').textContent = `${euro(dueSum)} à remettre`;
   document.getElementById('analyticsDriversTable').innerHTML = drvList.length
-    ? `<table class="fin-table"><thead><tr><th>Livreur</th><th class="r">Courses</th><th class="r">Frais livr.</th><th class="r">Espèces à rendre</th></tr></thead><tbody>${drvList.map(d => `<tr><td><strong>${esc(d.driverName)}</strong></td><td class="r">${d.deliveriesCount}</td><td class="r">${euro(d.deliveryFeesGenerated)}</td><td class="r" style="color:var(--amber);font-weight:800;">${euro(d.cashToHandIn)}</td></tr>`).join('')}</tbody></table>`
+    ? `<table class="fin-table"><thead><tr><th>Livreur</th><th class="r">Courses</th><th class="r">Fond</th><th class="r">Sur lui</th><th class="r">À remettre</th></tr></thead><tbody>${drvList.map(d => `<tr><td><strong>${esc(d.driverName)}</strong></td><td class="r">${d.deliveriesCount}</td><td class="r">${euro(d.cashFloat || 0)}</td><td class="r" style="font-weight:700;">${euro(d.totalCashOnHand ?? d.cashToHandIn)}</td><td class="r" style="color:var(--amber);font-weight:800;">${euro(d.cashUnsettledAmount ?? d.cashToHandIn)}</td></tr>`).join('')}</tbody></table><div style="margin-top:10px;"><button type="button" class="btn btn-ink btn-sm" onclick="setAccSubTab('cash')">Ouvrir Contrôle Anti-Vol Espèces →</button></div>`
     : '<p style="color:var(--muted);font-size:13px;">Aucune course livreur sur cette période.</p>';
 
   // 5. Graphiques CA & Heures
@@ -1996,8 +2088,245 @@ function renderDetailedLedger() {
   else if (sort === 'lowest') rows.sort((a, b) => a.total - b.total);
   else if (sort === 'hour') rows.sort((a, b) => a.timeLabel.localeCompare(b.timeLabel));
   box.innerHTML = rows.length
-    ? `<table class="fin-table"><thead><tr><th>Date &amp; Heure</th><th>N°</th><th>Restaurant</th><th>Client</th><th>Paiement</th><th class="r">Net Prod.</th><th class="r">Livr.</th><th class="r">Total TTC</th></tr></thead><tbody>${rows.map(o => `<tr><td><strong>${o.timeLabel}</strong><div style="font-size:10.5px;color:var(--muted);">${o.dateLabel}</div></td><td><strong>${o.orderNumber}</strong></td><td>${esc(o.restaurantName)}</td><td>${esc(o.customerName)}<div style="font-size:10.5px;color:var(--muted);">${esc(o.customerPhone)}</div></td><td>${esc(o.paymentMethod)}${o.driverName ? `<div style="font-size:10.5px;color:var(--muted);">${esc(o.driverName)}</div>` : ''}</td><td class="r">${euro(o.netProducts)}</td><td class="r" style="color:var(--blue);">${euro(o.deliveryFee)}</td><td class="r"><strong>${euro(o.total)}</strong></td></tr>`).join('')}</tbody></table>`
+    ? `<table class="fin-table"><thead><tr><th>Date &amp; Heure</th><th>N°</th><th>Restaurant</th><th>Client</th><th>Livreur &amp; Paiement</th><th class="r">Net Prod.</th><th class="r">Livr.</th><th class="r">Total TTC</th></tr></thead><tbody>${rows.map(o => {
+        const isCash = o.paymentChannel === 'cash';
+        const cashTag = isCash
+          ? (o.cashSettled
+              ? '<span class="pill pill-open" style="font-size:9.5px;padding:1px 5px;">✓ Remis caisse</span>'
+              : (o.cashCertHash
+                  ? `<span class="pill pill-amber" style="font-size:9.5px;padding:1px 5px;">✓ QR/PIN • À remettre</span>`
+                  : '<span class="pill pill-neutral" style="font-size:9.5px;padding:1px 5px;">Espèces en cours</span>'))
+          : '';
+        return `<tr>
+          <td><strong>${o.timeLabel}</strong><div style="font-size:10.5px;color:var(--muted);">${o.dateLabel}</div></td>
+          <td><strong>${o.orderNumber}</strong></td>
+          <td>${esc(o.restaurantName)}</td>
+          <td>${esc(o.customerName)}<div style="font-size:10.5px;color:var(--muted);">${esc(o.customerPhone)}</div></td>
+          <td><strong>${esc(o.driverName || (o.fulfillmentType === 'pickup' ? 'Comptoir' : 'Non attribué'))}</strong><div style="font-size:10.5px;color:var(--muted);">${esc(o.paymentMethod)} ${cashTag}</div>${isCash && o.cashChangeReturned > 0 ? `<div style="font-size:10px;color:#92400e;">Reçu ${euro(o.cashReceivedFromClient)} • Monnaie rendue ${euro(o.cashChangeReturned)}</div>` : ''}</td>
+          <td class="r">${euro(o.netProducts)}</td>
+          <td class="r" style="color:var(--blue);">${euro(o.deliveryFee)}</td>
+          <td class="r"><strong>${euro(o.total)}</strong></td>
+        </tr>`;
+      }).join('')}</tbody></table>`
     : '<p style="color:var(--muted);font-size:13px;">Aucune écriture comptable sur cette période.</p>';
+}
+
+// --- CAISSE ESPÈCES LIVREURS ANTI-VOL (ADMIN) ---
+async function refreshCashReconciliation(toast = false) {
+  try {
+    adminCashRec = await api(`/api/admin/cash-reconciliation?restaurantId=${encodeURIComponent(adminScopeRestId)}`);
+    renderAdminCashReconciliation();
+    if (toast) showToast('Caisse livreurs actualisée.');
+  } catch (err) { if (toast) showToast(err.message); }
+}
+
+function renderAdminCashReconciliation() {
+  const rec = adminCashRec;
+  if (!rec) return;
+  const t = rec.totals || {};
+  const badge = document.getElementById('accCashPendingBadge');
+  if (badge) {
+    badge.style.display = (t.unsettledCashAmount > 0 || t.shortagesCount > 0) ? 'inline-block' : 'none';
+    badge.textContent = t.shortagesCount > 0 ? `${euro(t.unsettledCashAmount)} • ⚠` : euro(t.unsettledCashAmount || 0);
+  }
+
+  const kpiEl = document.getElementById('cashRecKpis');
+  if (kpiEl) {
+    kpiEl.innerHTML = `
+      <div class="fin-metric gold">
+        <div class="fin-m-lbl" style="color:var(--amber);">Espèces à récupérer (non remises)</div>
+        <div class="fin-big-num" style="color:#92400e;">${euro(t.unsettledCashAmount || 0)}</div>
+        <div class="fin-m-sub">En tournée : +${euro(t.inProgressCashToCollect || 0)} • Monnaie à prévoir : ${euro(t.inProgressChangeToPrepare || 0)}</div>
+      </div>
+      <div class="fin-metric primary">
+        <div class="fin-m-lbl">Argent total en poche livreurs</div>
+        <div class="fin-big-num">${euro(t.totalCashOnHandDrivers || 0)}</div>
+        <div class="fin-m-sub">Fonds de caisse (${euro(t.totalFloatDrivers || 0)}) + Espèces dues (${euro(t.unsettledCashAmount || 0)})</div>
+      </div>
+      <div class="fin-metric">
+        <div class="fin-m-lbl">Espèces certifiées en caisse</div>
+        <div class="fin-big-num" style="color:var(--brand-dark);">${euro(t.settledCashAmount || 0)}</div>
+        <div class="fin-m-sub">${t.exactHandoversCount || 0} remise(s) certifiée(s) à 0,00 € d’écart</div>
+      </div>
+      <div class="fin-metric">
+        <div class="fin-m-lbl">Écarts / Manquants détectés</div>
+        <div class="fin-big-num" style="color:${(t.shortageTotal || 0) < 0 ? 'var(--danger)' : 'var(--brand-dark)'};">${(t.shortageTotal || 0) < 0 ? euro(t.shortageTotal) : '0,00 €'}</div>
+        <div class="fin-m-sub">${t.shortagesCount > 0 ? `⚠ ${t.shortagesCount} alerte(s) manquant enregistrée(s)` : 'Aucun écart — caisse conforme au centime près'}</div>
+      </div>`;
+  }
+
+  const drvList = rec.drivers || [];
+  const drvBox = document.getElementById('cashRecDriversList');
+  if (drvBox) {
+    drvBox.innerHTML = drvList.length
+      ? drvList.map(d => {
+          const isRealDriver = d.driverId !== 'unassigned' && d.driverId !== 'counter';
+          const cls = d.shortageTotal < 0 ? 'has-shortage' : (d.amountDueToRestaurant > 0 ? 'has-due' : '');
+          const ordRows = (d.unsettledOrders || []).map(o => `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 9px;background:var(--surface);border:1px solid var(--border);border-radius:9px;margin-top:6px;font-size:12px;flex-wrap:wrap;">
+              <div>
+                <strong>${o.orderNumber}</strong> • ${esc(o.restaurantName)} • ${esc(o.customerName)}
+                <span style="color:var(--muted);">(${o.timeLabel})</span>
+                <div style="font-size:11px;color:var(--muted);">Reçu client : ${euro(o.cashReceivedFromClient)} • Monnaie rendue : ${euro(o.cashChangeReturned)} • <code>${esc(o.cashCertHash || 'AUDIT')}</code></div>
+              </div>
+              <div style="text-align:right;">
+                <strong style="color:#92400e;font-size:13.5px;">${euro(o.total)}</strong>
+                <div><span class="pill ${o.certified ? 'pill-open' : 'pill-amber'}" style="font-size:9.5px;padding:1px 6px;">${o.certified ? '✓ Certifié QR/PIN' : 'Non scanné'}</span></div>
+              </div>
+            </div>`).join('');
+          const progRows = (d.inProgressOrders || []).map(o => `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 9px;background:var(--surface);border:1px dashed var(--border);border-radius:9px;margin-top:5px;font-size:11.5px;">
+              <span><strong>${o.orderNumber}</strong> (En cours) • ${esc(o.customerName)} ${o.cashClientBill > o.total ? `• Billet ${euro(o.cashClientBill)} → <strong>Monnaie ${euro(o.cashChangeToPrepare)}</strong>` : '• Compte exact'}</span>
+              <strong>${euro(o.total)}</strong>
+            </div>`).join('');
+          return `
+            <div class="cash-drv-card ${cls}">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                <div>
+                  <strong style="font-size:15px;">${esc(d.driverName)}</strong>
+                  ${isRealDriver ? `<span class="pill ${d.driverOnline ? 'pill-open' : 'pill-neutral'}" style="font-size:10px;margin-left:6px;">${d.driverOnline ? 'En ligne' : 'Hors ligne'}</span>` : ''}
+                  ${d.shortageTotal < 0 ? `<span class="pill pill-closed" style="font-size:10px;margin-left:6px;">⚠ MANQUANT ${euro(d.shortageTotal)}</span>` : ''}
+                  ${d.floatWarning ? `<span class="pill pill-amber" style="font-size:10px;margin-left:6px;">⚠ Manque de monnaie pour la tournée</span>` : ''}
+                </div>
+                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                  ${isRealDriver ? `
+                    <input id="drvFloat-${d.driverId}" type="number" step="0.5" min="0" value="${Number(d.cashFloat || 0).toFixed(2)}" style="width:86px;padding:5px 8px;font-size:12px;" title="Fond de caisse (monnaie de départ)" />
+                    <button type="button" class="btn btn-soft btn-sm" onclick="adminUpdateDriverFloat('${d.driverId}')">Fond de caisse</button>
+                  ` : ''}
+                  <button type="button" class="btn ${d.amountDueToRestaurant > 0 ? 'btn-ink' : 'btn-soft'} btn-sm" ${d.amountDueToRestaurant <= 0 ? 'disabled' : ''} onclick="openCashHandoverModal('${d.driverId}')">Certifier remise (${euro(d.amountDueToRestaurant)})</button>
+                </div>
+              </div>
+              <div class="cash-drv-metrics">
+                <div class="cash-mini-card">
+                  <div class="cash-mini-lbl">Fond départ (monnaie)</div>
+                  <div class="cash-mini-val">${euro(d.cashFloat)}</div>
+                </div>
+                <div class="cash-mini-card ${d.amountDueToRestaurant > 0 ? 'highlight' : ''}">
+                  <div class="cash-mini-lbl">À remettre au resto</div>
+                  <div class="cash-mini-val" style="color:${d.amountDueToRestaurant > 0 ? '#92400e' : 'var(--brand-dark)'};">${euro(d.amountDueToRestaurant)}</div>
+                </div>
+                <div class="cash-mini-card">
+                  <div class="cash-mini-lbl">Doit avoir sur lui</div>
+                  <div class="cash-mini-val" style="color:var(--ink);">${euro(d.totalCashOnHand)}</div>
+                </div>
+                <div class="cash-mini-card">
+                  <div class="cash-mini-lbl">En cours / Monnaie</div>
+                  <div class="cash-mini-val" style="font-size:14.5px;padding-top:3px;">${euro(d.inProgressCashToCollect)} <span style="font-size:11px;color:var(--muted);">(rendu ${euro(d.inProgressChangeToPrepare)})</span></div>
+                </div>
+              </div>
+              ${ordRows ? `<div style="margin-top:8px;"><div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;">Commandes espèces encaissées non remises (${d.unsettledCashCount})</div>${ordRows}</div>` : ''}
+              ${progRows ? `<div style="margin-top:8px;"><div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;">Commandes espèces en tournée (${d.inProgressCashCount})</div>${progRows}</div>` : ''}
+            </div>`;
+        }).join('')
+      : '<p style="color:var(--muted);font-size:13px;">Aucun livreur ou encaissement espèces pour le moment.</p>';
+  }
+
+  const hList = rec.handovers || [];
+  const hc = document.getElementById('cashRecHandoversCount');
+  if (hc) hc.textContent = `${hList.length} remise(s)`;
+  const hBox = document.getElementById('cashRecHandoversList');
+  if (hBox) {
+    hBox.innerHTML = hList.length
+      ? `<table class="fin-table"><thead><tr><th>Reçu &amp; Heure</th><th>Livreur</th><th>Commandes</th><th class="r">Attendu</th><th class="r">Compté</th><th class="r">Écart</th><th>Statut</th></tr></thead><tbody>${hList.map(h => {
+          const stBadge = h.status === 'CERTIFIED_EXACT'
+            ? '<span class="pill pill-open">✓ CERTIFIÉ 0,00 €</span>'
+            : (h.status === 'SHORTAGE_ALERT'
+                ? `<span class="pill pill-closed">⚠ MANQUANT ${euro(h.discrepancy)}</span>`
+                : `<span class="pill pill-amber">Surplus +${euro(h.discrepancy)}</span>`);
+          return `<tr>
+            <td><strong>${esc(h.receiptNumber)}</strong><div style="font-size:10.5px;color:var(--muted);">${h.dateLabel} • ${h.timeLabel}</div></td>
+            <td><strong>${esc(h.driverName)}</strong><div style="font-size:10px;color:var(--muted);"><code>${esc(h.certHash)}</code></div></td>
+            <td style="font-size:11.5px;">${esc((h.orderNumbers || []).join(', '))}</td>
+            <td class="r">${euro(h.expectedAmount)}</td>
+            <td class="r"><strong>${euro(h.handedAmount)}</strong></td>
+            <td class="r" style="font-weight:800;color:${h.discrepancy < 0 ? 'var(--danger)' : 'var(--brand-dark)'};">${h.discrepancy > 0 ? '+' : ''}${euro(h.discrepancy)}</td>
+            <td>${stBadge}</td>
+          </tr>`;
+        }).join('')}</tbody></table>`
+      : '<p style="color:var(--muted);font-size:13px;">Aucune remise de caisse archivée pour le moment.</p>';
+  }
+}
+
+async function adminUpdateDriverFloat(driverId) {
+  const inp = document.getElementById(`drvFloat-${driverId}`);
+  const amount = Number(inp?.value ?? 0);
+  try {
+    const r = await api(`/api/admin/drivers/${encodeURIComponent(driverId)}/cash-float`, {
+      method: 'POST',
+      body: JSON.stringify({ amount })
+    });
+    if (r.cashReconciliation) { adminCashRec = r.cashReconciliation; renderAdminCashReconciliation(); }
+    showToast(`Fond de caisse mis à jour : ${euro(amount)}.`);
+  } catch (err) { showToast(err.message); }
+}
+
+function openCashHandoverModal(driverId) {
+  const d = (adminCashRec?.drivers || []).find(x => x.driverId === driverId);
+  if (!d || d.amountDueToRestaurant <= 0) return showToast('Aucune espèce en attente pour ce livreur.');
+  cashHandoverTargetDriver = d;
+  document.getElementById('chErr').textContent = '';
+  document.getElementById('chDriverSummary').innerHTML = `
+    <strong>Livreur :</strong> ${esc(d.driverName)}<br/>
+    <strong>Commandes (${d.unsettledCashCount}) :</strong> ${esc((d.unsettledOrders || []).map(o => `${o.orderNumber} (${euro(o.total)})`).join(', '))}<br/>
+    <strong>Montant exact attendu en caisse :</strong> <span style="font-size:16px;font-weight:800;color:#92400e;">${euro(d.amountDueToRestaurant)}</span><br/>
+    <span style="font-size:11.5px;color:var(--muted);">Fond de caisse actuel : ${euro(d.cashFloat)} • Total qu’il doit avoir sur lui : <strong>${euro(d.totalCashOnHand)}</strong></span>`;
+  document.getElementById('chHandedInput').value = Number(d.amountDueToRestaurant).toFixed(2);
+  document.getElementById('chNewFloatInput').value = Number(d.cashFloat || 0).toFixed(2);
+  document.getElementById('chNotesInput').value = '';
+  updateCashHandoverDiff();
+  document.getElementById('cashHandoverModal').classList.add('open');
+}
+
+function updateCashHandoverDiff() {
+  const d = cashHandoverTargetDriver;
+  if (!d) return;
+  const expCents = Math.round(Number(d.amountDueToRestaurant || 0) * 100);
+  const handVal = Number(document.getElementById('chHandedInput')?.value || 0);
+  const handCents = Number.isFinite(handVal) ? Math.round(handVal * 100) : 0;
+  const diffCents = handCents - expCents;
+  const banner = document.getElementById('chDiffBanner');
+  if (!banner) return;
+  if (diffCents === 0) {
+    banner.style.background = '#f0fdf4';
+    banner.style.color = '#14532d';
+    banner.style.border = '1px solid #16a34a';
+    banner.textContent = '✓ CERTIFIÉ AU CENTIME PRÈS — Écart : 0,00 € (Aucun vol / manque)';
+  } else if (diffCents < 0) {
+    banner.style.background = '#fef2f2';
+    banner.style.color = '#b91c1c';
+    banner.style.border = '1px solid #ef4444';
+    banner.textContent = `⚠ ALERTE MANQUANT DÉTECTÉ : −${euro(Math.abs(diffCents) / 100)} (sera enregistré dans la compta + Anti-Cheat)`;
+  } else {
+    banner.style.background = '#fffbeb';
+    banner.style.color = '#92400e';
+    banner.style.border = '1px solid #f59e0b';
+    banner.textContent = `Surplus constaté : +${euro(diffCents / 100)}`;
+  }
+}
+
+async function submitAdminCashHandover() {
+  if (!cashHandoverTargetDriver) return;
+  const errEl = document.getElementById('chErr');
+  errEl.textContent = '';
+  try {
+    const r = await api('/api/admin/cash-handovers', {
+      method: 'POST',
+      body: JSON.stringify({
+        driverId: cashHandoverTargetDriver.driverId,
+        handedAmount: Number(document.getElementById('chHandedInput').value),
+        newFloat: document.getElementById('chNewFloatInput').value !== '' ? Number(document.getElementById('chNewFloatInput').value) : null,
+        notes: document.getElementById('chNotesInput').value.trim()
+      })
+    });
+    if (r.reconciliation) { adminCashRec = r.reconciliation; renderAdminCashReconciliation(); }
+    if (r.security) renderAdminSecurity(r.security);
+    closeModal('cashHandoverModal');
+    const h = r.handover;
+    showToast(h.status === 'SHORTAGE_ALERT'
+      ? `⚠ Alerte manquant (${euro(h.discrepancy)}) enregistrée sur ${h.receiptNumber} !`
+      : `✓ Remise ${h.receiptNumber} certifiée conforme (0,00 € d’écart) !`);
+    loadAdminAnalytics();
+  } catch (err) { errEl.textContent = err.message; }
 }
 
 function calcSyncFromPeriod(toast = false) {
@@ -2472,9 +2801,11 @@ async function markAllAdminNotifsRead() {
 }
 function renderAdminSecurity(sec) {
   if (!sec) return;
-  document.getElementById('admSecBadge').textContent = sec.banned?.length || 0;
-  document.getElementById('admBansList').innerHTML = sec.banned?.length ? sec.banned.map(b => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);"><span>${esc(b.ip)} (${esc(b.reason)})</span><button class="btn btn-soft btn-sm" onclick="adminUnbanIp('${esc(b.ip)}')">Débloquer</button></div>`).join('') : '<p style="color:var(--muted);">Aucune IP bloquée.</p>';
-  document.getElementById('admSecLogs').innerHTML = (sec.logs || []).slice(0, 30).map(l => `<div style="padding:5px 0;border-bottom:1px solid var(--border);"><strong>${esc(l.ip)}</strong> — ${esc(l.reason)}</div>`).join('') || '<p style="color:var(--muted);">Aucun incident.</p>';
+  const bans = sec.activeBans || sec.banned || [];
+  const logs = sec.recentLogs || sec.logs || [];
+  document.getElementById('admSecBadge').textContent = bans.length;
+  document.getElementById('admBansList').innerHTML = bans.length ? bans.map(b => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);"><span>${esc(b.ip)} (${esc(b.reason)})</span><button class="btn btn-soft btn-sm" onclick="adminUnbanIp('${esc(b.ip)}')">Débloquer</button></div>`).join('') : '<p style="color:var(--muted);">Aucune IP bloquée.</p>';
+  document.getElementById('admSecLogs').innerHTML = logs.slice(0, 30).map(l => `<div style="padding:5px 0;border-bottom:1px solid var(--border);${l.severity === 'critical' ? 'color:var(--danger);font-weight:600;' : ''}"><strong>${esc(l.type || l.ip)}</strong> — ${esc(l.detail || l.reason)}</div>`).join('') || '<p style="color:var(--muted);">Aucun incident.</p>';
 }
 async function adminUnbanIp(ip) { const r = await api('/api/admin/security/unban', { method: 'POST', body: JSON.stringify({ ip }) }); renderAdminSecurity(r.security); }
 
@@ -2504,6 +2835,38 @@ function renderDriverDashboard() {
   }
   document.getElementById('drvFleetGpsBtn').textContent = fleetGpsWatchId !== null ? 'GPS actif (Arrêter)' : 'Activer mon GPS';
 
+  // Caisse Espèces Livreur en direct (Fond + Monnaie à prévoir + Encaissé + Total sur soi)
+  const cb = st.cashBox || { cashFloat: 0, inProgressCashToCollect: 0, inProgressChangeToPrepare: 0, amountDueToRestaurant: 0, totalCashOnHand: 0, floatWarning: false };
+  const cashPill = document.getElementById('drvCashOnHandPill');
+  if (cashPill) cashPill.textContent = `${euro(cb.totalCashOnHand)} sur moi`;
+  const cbGrid = document.getElementById('drvCashBoxGrid');
+  if (cbGrid) {
+    cbGrid.innerHTML = `
+      <div class="cash-mini-card">
+        <div class="cash-mini-lbl">Fond de caisse (départ)</div>
+        <div class="cash-mini-val">${euro(cb.cashFloat)}</div>
+      </div>
+      <div class="cash-mini-card">
+        <div class="cash-mini-lbl">Monnaie tournée</div>
+        <div class="cash-mini-val" style="color:var(--blue);">${euro(cb.inProgressChangeToPrepare)}</div>
+      </div>
+      <div class="cash-mini-card ${cb.amountDueToRestaurant > 0 ? 'highlight' : ''}">
+        <div class="cash-mini-lbl">À remettre au resto</div>
+        <div class="cash-mini-val" style="color:#92400e;">${euro(cb.amountDueToRestaurant)}</div>
+      </div>
+      <div class="cash-mini-card highlight">
+        <div class="cash-mini-lbl">Cash total sur moi</div>
+        <div class="cash-mini-val" style="color:var(--ink);">${euro(cb.totalCashOnHand)}</div>
+      </div>`;
+  }
+  const fWarn = document.getElementById('drvCashFloatWarn');
+  if (fWarn) {
+    if (cb.floatWarning) {
+      fWarn.style.display = 'block';
+      fWarn.textContent = `⚠ Attention : vous devez prévoir ${euro(cb.inProgressChangeToPrepare)} de monnaie pour vos livraisons espèces en cours, alors que vous avez ${euro(cb.totalCashOnHand)} sur vous. Demandez de la monnaie au restaurant avant de partir.`;
+    } else fWarn.style.display = 'none';
+  }
+
   const stops = st.route?.stops || [];
   const tp = document.getElementById('drvTourPanel');
   if (stops.length) {
@@ -2514,22 +2877,30 @@ function renderDriverDashboard() {
     document.getElementById('drvMultiGmapsBtn').href = st.route.googleMapsMultiUrl || '#';
     document.getElementById('drvNextWazeBtn').href = st.route.nextWazeUrl || '#';
     document.getElementById('drvStartTourBtn').style.display = stops.some(s => s.status !== 'OUT_FOR_DELIVERY') ? 'inline-flex' : 'none';
-    document.getElementById('drvTourStopsList').innerHTML = stops.map(s => `
-      <div style="border:1px solid var(--border);border-left:4px solid ${s.stopIndex === 1 ? '#15803d' : '#2563eb'};border-radius:12px;padding:12px;margin-bottom:9px;background:var(--surface-2);">
+    document.getElementById('drvTourStopsList').innerHTML = stops.map(s => {
+      const isCash = s.paymentStatus === 'CASH_ON_DELIVERY' || s.paymentChannel === 'cash';
+      return `
+      <div style="border:1px solid var(--border);border-left:4px solid ${isCash ? '#d97706' : (s.stopIndex === 1 ? '#15803d' : '#2563eb')};border-radius:12px;padding:12px;margin-bottom:9px;background:var(--surface-2);">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <div><span class="pill ${s.stopIndex === 1 ? 'pill-open' : 'pill-blue'}">Étape #${s.stopIndex}</span> <strong style="margin-left:6px;">${s.orderNumber} — ${esc(s.customerName)}</strong></div>
+          <div>
+            <span class="pill ${s.stopIndex === 1 ? 'pill-open' : 'pill-blue'}">Étape #${s.stopIndex}</span>
+            <span class="pill ${isCash ? 'pill-amber' : 'pill-open'}" style="margin-left:4px;font-size:10.5px;">${isCash ? `ESPÈCES • ${euro(s.total)}` : 'PAYÉ EN LIGNE (0 €)'}</span>
+            <strong style="margin-left:6px;">${s.orderNumber} — ${esc(s.customerName)}</strong>
+          </div>
           <span style="font-size:12px;font-weight:700;color:var(--brand-dark);">+${s.legKm.toFixed(1)} km • ~${s.etaMinutes} min</span>
         </div>
         <div style="font-size:12.5px;color:var(--muted);margin-top:4px;">${esc(s.address)}</div>
-        <div style="font-size:12px;margin-top:4px;">${s.items.map(i => `${i.qty}x ${esc(i.name)}`).join(', ')} • <strong>${euro(s.total)}${s.paymentStatus === 'CASH_ON_DELIVERY' ? ' (ESPÈCES)' : ' (PAYÉ)'}</strong></div>
+        <div style="font-size:12px;margin-top:4px;">${s.items.map(i => `${i.qty}x ${esc(i.name)}`).join(', ')}</div>
+        ${isCash ? `<div style="margin-top:6px;padding:6px 9px;border-radius:8px;background:#fffbeb;border:1px solid #f59e0b;font-size:11.5px;color:#92400e;font-weight:700;">À encaisser : ${euro(s.total)} ${s.cashClientBill > s.total ? `• Billet client ${euro(s.cashClientBill)} → Prévoir ${euro(s.cashChangeToPrepare)} de monnaie` : '• Compte exact'} • PIN/QR Client requis</div>` : ''}
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;">
           <a href="${s.wazeUrl}" target="_blank" class="btn btn-blue btn-sm">Waze</a>
           <a href="tel:${esc(String(s.customerPhone || '').replace(/\s+/g, ''))}" class="btn btn-soft btn-sm">Appeler client</a>
           <button type="button" class="btn btn-ink btn-sm" onclick="loadDriverOrderByTicket('${s.ticketQrToken}')">Message client</button>
           <a href="${restoTel}" class="btn btn-ghost btn-sm">Appeler resto</a>
-          <button type="button" class="btn btn-brand btn-sm" onclick="driverCompleteStopQuick('${s.clientQrToken}','${s.orderNumber}')">✓ Livrée</button>
+          <button type="button" class="btn ${isCash ? 'btn-amber' : 'btn-brand'} btn-sm" onclick="driverCompleteStopQuick('${s.clientQrToken}','${s.orderNumber}',${isCash ? 'true' : 'false'},${Number(s.total || 0)},${Number(s.cashClientBill || 0)},'${esc(s.customerName).replace(/'/g, "\\'")}')">${isCash ? '✓ Encaisser & Clôturer' : '✓ Livrée'}</button>
         </div>
-      </div>`).join('');
+      </div>`;
+    }).join('');
     setTimeout(renderDriverTourMap, 60);
   } else tp.style.display = 'none';
 
@@ -2548,7 +2919,18 @@ function driverToggleOrderPick(id, chk) { if (chk) driverSelectedBatchIds.add(id
 async function driverTakeAutoBatch() { driverFleetState = await api('/api/driver/take-batch', { method: 'POST', body: JSON.stringify({ autoClosest: true }) }); driverSelectedBatchIds.clear(); renderDriverDashboard(); showToast('Lot optimal ajouté à votre tournée !'); }
 async function driverTakeSelectedBatch() { driverFleetState = await api('/api/driver/take-batch', { method: 'POST', body: JSON.stringify({ orderIds: [...driverSelectedBatchIds] }) }); driverSelectedBatchIds.clear(); renderDriverDashboard(); showToast('Commandes ajoutées.'); }
 async function driverStartFullTour() { driverFleetState = await api('/api/driver/start-tour', { method: 'POST' }); renderDriverDashboard(); showToast('Tournée démarrée — clients notifiés !'); if (fleetGpsWatchId === null && navigator.geolocation) driverToggleFleetGps(); }
-async function driverCompleteStopQuick(clientTok, num) { if (!confirm(`Clôturer ${num} ?`)) return; await api(`/api/driver/complete/${clientTok}`, { method: 'POST' }); showToast(`${num} livrée.`); await loadDriverOrders(); }
+async function driverCompleteStopQuick(clientTok, num, isCash = false, total = 0, clientBill = 0, customerName = '') {
+  if (isCash) {
+    openDriverCashCompleteModal({ clientQrToken: clientTok, orderNumber: num, total, cashClientBill: clientBill, customerName });
+    return;
+  }
+  if (!confirm(`Clôturer ${num} (déjà payée en ligne) ?`)) return;
+  try {
+    await api(`/api/driver/complete/${clientTok}`, { method: 'POST', body: JSON.stringify({}) });
+    showToast(`${num} livrée.`);
+    await loadDriverOrders();
+  } catch (err) { showToast(err.message); }
+}
 function renderDriverTourMap() {
   const el = document.getElementById('driverTourMap');
   const st = driverFleetState;
@@ -2591,12 +2973,27 @@ function driverToggleFleetSimGps() {
   };
   tick(); fleetSimTimer = setInterval(tick, 3000);
 }
-async function driverScanAndAddTicket(ticketToken) {
+async function driverScanAndAddTicket(ticketToken, qrMeta = {}) {
   try {
-    const res = await api(`/api/driver/scan-ticket/${encodeURIComponent(ticketToken)}`, { method: 'POST', body: JSON.stringify({ driverName: user?.fullName, driverPhone: user?.phone }) });
+    const res = await api(`/api/driver/scan-ticket/${encodeURIComponent(ticketToken)}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        driverName: user?.fullName,
+        driverPhone: user?.phone,
+        pm: qrMeta.pm || '',
+        amt: qrMeta.amt || '',
+        seal: qrMeta.seal || ''
+      })
+    });
     if (res.fleetState) { driverFleetState = res.fleetState; document.getElementById('drvListSection').style.display = 'block'; document.getElementById('drvActiveSection').style.display = 'none'; renderDriverDashboard(); }
     else await loadDriverOrders();
-    showToast(`Ticket ${res.order?.orderNumber || ''} scanné ! Itinéraire optimisé mis à jour.`);
+    const o = res.order;
+    if (o && (o.paymentChannel === 'cash' || o.paymentStatus === 'CASH_ON_DELIVERY')) {
+      const chMsg = o.cashChangeToPrepare > 0 ? ` — Prévoir ${euro(o.cashChangeToPrepare)} de monnaie` : ' — Compte exact';
+      showToast(`QR ESPÈCES ${o.orderNumber} : ${euro(o.total)} à encaisser${chMsg} !`);
+    } else {
+      showToast(`QR PAYÉ EN LIGNE ${o?.orderNumber || ''} scanné (0,00 € à encaisser) • Itinéraire optimisé !`);
+    }
   } catch (err) { showToast(err.message); }
 }
 async function driverToggleCamera(mode) {
@@ -2611,8 +3008,30 @@ async function driverToggleCamera(mode) {
       if (mode === 'ticket' && mainBtn) mainBtn.textContent = 'Scanner un QR Code';
       try {
         const u = new URL(decoded);
-        if (u.searchParams.get('ticket')) await driverScanAndAddTicket(u.searchParams.get('ticket'));
-        else if (u.searchParams.get('complete')) { await completeOrderByClientToken(u.searchParams.get('complete')); await loadDriverOrders(); }
+        const pm = u.searchParams.get('pm') || '';
+        const amt = u.searchParams.get('amt') || '';
+        const pin = u.searchParams.get('pin') || '';
+        const seal = u.searchParams.get('seal') || '';
+        if (u.searchParams.get('ticket')) {
+          await driverScanAndAddTicket(u.searchParams.get('ticket'), { pm, amt, seal });
+        } else if (u.searchParams.get('complete')) {
+          const cTok = u.searchParams.get('complete');
+          if (pm.toUpperCase() === 'CASH') {
+            const found = (driverFleetState?.carriedOrders || []).find(x => x.clientQrToken === cTok) || activeDriverOrder;
+            openDriverCashCompleteModal({
+              clientQrToken: cTok,
+              orderNumber: found?.orderNumber || 'Commande Espèces',
+              total: found?.total || (Number(amt) / 100) || 0,
+              cashClientBill: found?.cashClientBill || 0,
+              customerName: found?.customerName || '',
+              prefillPin: pin,
+              prefillSeal: seal
+            });
+          } else {
+            await completeOrderByClientToken(cTok, { pm, pin, seal });
+            await loadDriverOrders();
+          }
+        }
       } catch { showToast('QR lu : ' + decoded); }
     });
   } catch (err) { if (mode === 'ticket' && mainBtn) mainBtn.textContent = 'Scanner un QR Code'; showToast('Caméra indisponible : ' + err); }
@@ -2649,8 +3068,14 @@ function switchDriverMapMode(mode) {
 }
 function renderDriverActiveOrder() {
   const o = activeDriverOrder; if (!o) return;
+  const isCash = o.paymentChannel === 'cash' || o.paymentStatus === 'CASH_ON_DELIVERY';
   document.getElementById('drvOrdTitle').textContent = `${o.orderNumber} — ${o.restaurantName}`;
-  document.getElementById('drvOrdInfo').innerHTML = `<strong>${esc(o.customerName)}</strong> (${esc(o.customerPhone)})<br/>${esc(o.address)}<br/><strong>${euro(o.total)}</strong>${o.paymentStatus === 'CASH_ON_DELIVERY' ? ' — ESPÈCES' : ' (PAYÉ)'}`;
+  document.getElementById('drvOrdInfo').innerHTML = `
+    <strong>${esc(o.customerName)}</strong> (${esc(o.customerPhone)})<br/>
+    ${esc(o.address)}<br/>
+    <strong style="color:${isCash ? '#92400e' : 'var(--brand-dark)'};">${euro(o.total)} ${isCash ? '— ESPÈCES À ENCAISSER' : '(DÉJÀ PAYÉ EN LIGNE — 0,00 €)'}</strong>
+    ${isCash && o.cashClientBill > o.total ? `<br/><span style="color:#92400e;font-weight:700;">Billet client : ${euro(o.cashClientBill)} → Prévoir ${euro(o.cashChangeToPrepare)} de monnaie</span>` : ''}
+    ${isCash && o.cashCertHash ? `<br/><span style="color:var(--brand-dark);font-weight:700;">✓ Encaissement certifié (${esc(o.cashCertHash)})</span>` : ''}`;
   document.getElementById('drvWazeBtn').href = o.clientLat ? `https://waze.com/ul?ll=${o.clientLat},${o.clientLng}&navigate=yes` : `https://waze.com/ul?q=${encodeURIComponent(o.address)}&navigate=yes`;
   document.getElementById('drvCallClientBtn').href = 'tel:' + String(o.customerPhone || '').replace(/\s+/g, '');
   document.getElementById('drvCallRestoBtn').href = 'tel:' + String(o.restaurantPhone || store?.phone || '').replace(/\s+/g, '');
@@ -2666,12 +3091,136 @@ async function sendDriverChat() {
   const r = await api(`/api/orders/${activeDriverOrder.id}/messages`, { method: 'POST', body: JSON.stringify({ text }) });
   if (r.message) { activeDriverOrder.messages.push(r.message); renderChatFeed('drvChatFeed', activeDriverOrder.messages, 'driver'); }
 }
-async function driverCompleteOrder() { if (activeDriverOrder) await completeOrderByClientToken(activeDriverOrder.clientQrToken); }
-async function completeOrderByClientToken(clientTok) {
-  const res = await api(`/api/driver/complete/${clientTok}`, { method: 'POST' });
-  activeDriverOrder = res.order;
-  renderDriverActiveOrder();
-  showToast('Commande livrée et clôturée.');
+async function driverCompleteOrder() {
+  if (!activeDriverOrder) return;
+  const isCash = activeDriverOrder.paymentChannel === 'cash' || activeDriverOrder.paymentStatus === 'CASH_ON_DELIVERY';
+  if (isCash && !activeDriverOrder.cashCertHash) {
+    openDriverCashCompleteModal(activeDriverOrder);
+    return;
+  }
+  await completeOrderByClientToken(activeDriverOrder.clientQrToken);
+}
+
+function openDriverCashCompleteModal(ctx) {
+  cashCompleteOrderCtx = {
+    clientQrToken: ctx.clientQrToken,
+    orderNumber: ctx.orderNumber || 'Commande Espèces',
+    total: Number(ctx.total || 0),
+    cashClientBill: Number(ctx.cashClientBill || 0),
+    customerName: ctx.customerName || '',
+    scannedSeal: ctx.prefillSeal || ''
+  };
+  document.getElementById('dccErr').textContent = '';
+  document.getElementById('dccQrScanWrap').innerHTML = '';
+  document.getElementById('dccOrderHeader').innerHTML = `
+    <div style="font-size:12px;font-weight:700;text-transform:uppercase;">${esc(cashCompleteOrderCtx.orderNumber)} • ${esc(cashCompleteOrderCtx.customerName)}</div>
+    <div style="font-size:21px;font-weight:900;margin-top:3px;">À encaisser : ${euro(cashCompleteOrderCtx.total)}</div>
+    <div style="font-size:11.5px;margin-top:2px;">Montant verrouillé par le serveur • Déclaré instantanément dans la comptabilité à votre nom.</div>`;
+
+  const initRec = cashCompleteOrderCtx.cashClientBill >= cashCompleteOrderCtx.total ? cashCompleteOrderCtx.cashClientBill : cashCompleteOrderCtx.total;
+  document.getElementById('dccCashReceived').value = Number(initRec).toFixed(2);
+  document.getElementById('dccClientPin').value = ctx.prefillPin || '';
+  document.getElementById('dccSealInfo').textContent = cashCompleteOrderCtx.scannedSeal ? `✓ QR Espèces scellé détecté (${cashCompleteOrderCtx.scannedSeal})` : '';
+
+  const bills = [cashCompleteOrderCtx.total, 10, 20, 50].filter((v, idx, arr) => v >= cashCompleteOrderCtx.total && arr.indexOf(v) === idx);
+  document.getElementById('dccQuickBills').innerHTML = bills.map(b =>
+    `<span class="chip" onclick="document.getElementById('dccCashReceived').value='${Number(b).toFixed(2)}'; recalcDriverCashModal();">${b === cashCompleteOrderCtx.total ? 'Exact ' + euro(b) : 'Billet ' + euro(b)}</span>`
+  ).join('');
+  recalcDriverCashModal();
+  document.getElementById('driverCashCompleteModal').classList.add('open');
+}
+
+function recalcDriverCashModal() {
+  if (!cashCompleteOrderCtx) return;
+  const dueCents = Math.round(cashCompleteOrderCtx.total * 100);
+  const recVal = Number(document.getElementById('dccCashReceived')?.value || 0);
+  const recCents = Number.isFinite(recVal) ? Math.round(recVal * 100) : 0;
+  const diffCents = recCents - dueCents;
+  const box = document.getElementById('dccChangeBox');
+  if (!box) return;
+  if (diffCents < 0) {
+    box.innerHTML = `<span style="color:var(--danger);font-weight:700;">Somme insuffisante : il manque ${euro(Math.abs(diffCents) / 100)}</span>`;
+  } else {
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;"><span>Monnaie à rendre au client :</span><strong style="color:var(--blue);font-size:15px;">${euro(diffCents / 100)}</strong></div>
+      <div style="display:flex;justify-content:space-between;margin-top:4px;"><span>Somme déclarée en compta à votre nom :</span><strong style="color:#92400e;">${euro(dueCents / 100)}</strong></div>`;
+  }
+}
+
+async function driverScanClientQrInsideCashModal() {
+  const wrap = document.getElementById('dccQrScanWrap');
+  if (cashModalQrScanner) {
+    await cashModalQrScanner.stop().catch(() => {});
+    cashModalQrScanner = null;
+    wrap.innerHTML = '';
+    return;
+  }
+  try {
+    cashModalQrScanner = new Html5Qrcode('dccQrScanWrap');
+    await cashModalQrScanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: 190 }, async decoded => {
+      await cashModalQrScanner.stop().catch(() => {});
+      cashModalQrScanner = null;
+      wrap.innerHTML = '';
+      try {
+        const u = new URL(decoded);
+        const pin = u.searchParams.get('pin') || '';
+        const seal = u.searchParams.get('seal') || '';
+        if (pin) document.getElementById('dccClientPin').value = pin;
+        if (seal && cashCompleteOrderCtx) {
+          cashCompleteOrderCtx.scannedSeal = seal;
+          document.getElementById('dccSealInfo').textContent = `✓ QR Espèces scellé validé (${seal})`;
+        }
+        showToast('QR Espèces client scanné !');
+      } catch { showToast('QR non reconnu.'); }
+    });
+  } catch (err) { showToast('Caméra indisponible : ' + err); }
+}
+
+async function submitDriverCashCompletion() {
+  if (!cashCompleteOrderCtx) return;
+  const errEl = document.getElementById('dccErr');
+  errEl.textContent = '';
+  try {
+    const res = await api(`/api/driver/complete/${encodeURIComponent(cashCompleteOrderCtx.clientQrToken)}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        cashReceived: Number(document.getElementById('dccCashReceived').value),
+        cashPin: document.getElementById('dccClientPin').value.trim(),
+        seal: cashCompleteOrderCtx.scannedSeal || ''
+      })
+    });
+    if (cashModalQrScanner) { await cashModalQrScanner.stop().catch(() => {}); cashModalQrScanner = null; }
+    closeModal('driverCashCompleteModal');
+    if (res.fleetState) driverFleetState = res.fleetState;
+    if (activeDriverOrder && res.order && activeDriverOrder.id === res.order.id) {
+      activeDriverOrder = res.order;
+      renderDriverActiveOrder();
+    } else {
+      await loadDriverOrders();
+    }
+    showToast(`✓ Encaissement espèces certifié (${euro(res.order?.cashCollected || 0)}) • ${res.order?.cashCertHash || ''}`);
+  } catch (err) { errEl.textContent = err.message; }
+}
+
+async function completeOrderByClientToken(clientTok, opts = {}) {
+  try {
+    const res = await api(`/api/driver/complete/${encodeURIComponent(clientTok)}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        cashReceived: opts.cashReceived,
+        cashPin: opts.pin || '',
+        seal: opts.seal || ''
+      })
+    });
+    activeDriverOrder = res.order;
+    if (res.fleetState) driverFleetState = res.fleetState;
+    renderDriverActiveOrder();
+    showToast(res.order?.cashCertHash ? `Espèces certifiées (${euro(res.order.cashCollected)}) !` : 'Commande livrée et clôturée.');
+  } catch (err) {
+    if (err.data?.requireCashCert && activeDriverOrder) {
+      openDriverCashCompleteModal(activeDriverOrder);
+    } else showToast(err.message);
+  }
 }
 
 // ==================== TEMPS RÉEL (SSE) ====================
@@ -2692,19 +3241,32 @@ function connectRoleSSE(ch) {
   roleSSE = new EventSource(`/api/events?channels=${ch}&token=${encodeURIComponent(token)}`);
   if (ch === 'admin') {
     roleSSE.addEventListener('order_new', e => {
-      const { order, stats, notification, unreadNotifications: uc, users: u } = JSON.parse(e.data);
+      const { order, stats, notification, unreadNotifications: uc, users: u, cashReconciliation: cr } = JSON.parse(e.data);
       if (adminScopeRestId === 'all' || order.restaurantId === adminScopeRestId) adminOrders = [order, ...adminOrders.filter(o => o.id !== order.id)];
       if (stats) renderAdminStats(stats);
+      if (cr) { adminCashRec = cr; renderAdminCashReconciliation(); }
       if (u) { adminUsers = u; renderAdminUsers(); }
       if (notification) { adminNotifications = [notification, ...adminNotifications]; unreadNotifications = uc ?? (unreadNotifications + 1); renderAdminNotifications(); }
       renderAdminOrders();
       triggerNewOrderAlert(order);
     });
     roleSSE.addEventListener('order_updated', e => {
-      const { order, stats } = JSON.parse(e.data);
+      const { order, stats, cashReconciliation: cr } = JSON.parse(e.data);
       adminOrders = adminOrders.map(o => o.id === order.id ? order : o);
       if (stats) renderAdminStats(stats);
+      if (cr) { adminCashRec = cr; renderAdminCashReconciliation(); }
       renderAdminOrders();
+    });
+    roleSSE.addEventListener('cash_certified', e => {
+      const { cashReconciliation: cr, notification, unreadNotifications: uc, security: sec } = JSON.parse(e.data);
+      if (cr) { adminCashRec = cr; renderAdminCashReconciliation(); }
+      if (sec) renderAdminSecurity(sec);
+      if (notification) {
+        adminNotifications = [notification, ...adminNotifications];
+        unreadNotifications = uc ?? (unreadNotifications + 1);
+        renderAdminNotifications();
+        showToast(notification.title);
+      }
     });
     roleSSE.addEventListener('fleet_updated', e => { adminFleet = JSON.parse(e.data).fleet; renderAdminFleet(); });
     roleSSE.addEventListener('restaurants_updated', e => { adminRestaurants = JSON.parse(e.data).restaurants || adminRestaurants; populateRestaurantDropdowns(); renderAdminRestaurants(); renderAdminStoreBar(); });

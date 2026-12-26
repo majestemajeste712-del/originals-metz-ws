@@ -64,13 +64,29 @@ function buildPlainTicket(order, driverScanUrl, width = 42) {
     lines.push(`NOTE CLIENT: ${order.generalNotes}`);
   }
 
+  const isCash = order.paymentStatus === 'CASH_ON_DELIVERY' || order.paymentChannel === 'cash';
   lines.push(dash);
   lines.push(padLine('SOUS-TOTAL', `${Number(order.subtotal).toFixed(2)} EUR`, width));
   lines.push(padLine('LIVRAISON', `${Number(order.deliveryFee).toFixed(2)} EUR`, width));
-  lines.push(padLine('TOTAL PAYE', `${Number(order.total).toFixed(2)} EUR`, width));
-  lines.push(sep);
-  lines.push(centerText('LIVREUR : SCANNER LE QR SUR CE TICKET', width));
-  lines.push(centerText('POUR DEMARRER LA LIVRAISON + GPS', width));
+  if (isCash) {
+    lines.push(padLine('A ENCAISSER ESPECES', `${Number(order.total).toFixed(2)} EUR`, width));
+    if (Number(order.cashClientBill) > Number(order.total)) {
+      lines.push(padLine('BILLET CLIENT', `${Number(order.cashClientBill).toFixed(2)} EUR`, width));
+      lines.push(padLine('MONNAIE A PREVOIR', `${Number(order.cashChangeToPrepare || 0).toFixed(2)} EUR`, width));
+    } else {
+      lines.push(centerText('MONNAIE : COMPTE EXACT', width));
+    }
+    lines.push(sep);
+    lines.push(centerText(`*** QR ESPECES CERTIFIE : ${Number(order.total).toFixed(2)} EUR ***`, width));
+    if (order.cashQrSeal) lines.push(centerText(`SCEAU ANTI-VOL : ${order.cashQrSeal}`, width));
+    lines.push(centerText('LIVREUR : SCANNER QR + PIN CLIENT', width));
+  } else {
+    lines.push(padLine('TOTAL DEJA PAYE', `${Number(order.total).toFixed(2)} EUR`, width));
+    lines.push(sep);
+    lines.push(centerText('*** QR PAYE EN LIGNE : 0.00 EUR ***', width));
+    if (order.cashQrSeal) lines.push(centerText(`SCEAU : ${order.cashQrSeal}`, width));
+    lines.push(centerText('LIVREUR : SCANNER CE QR POUR GPS', width));
+  }
   lines.push(sep);
   return lines.join('\n');
 }

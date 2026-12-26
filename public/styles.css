@@ -593,3 +593,53 @@ input:focus, textarea:focus, select:focus { border-color: var(--ink); box-shadow
   border-left: 4px solid var(--accent);
 }
 .toast.show { display: block; }
+
+
+/* ========== CERTIFICATION ESPÈCES ANTI-VOL & QR DYNAMIQUE ========== */
+.qr-mode-badge {
+  display: inline-block; padding: 5px 12px; border-radius: 999px; font-size: 11px;
+  font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; margin-bottom: 10px;
+  background: var(--surface-2); color: var(--ink);
+}
+.qr-mode-badge.cash { background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
+.qr-mode-badge.online { background: #dcfce7; color: #14532d; border: 1px solid #22c55e; }
+.qr-mode-badge.rib { background: #dbeafe; color: #1d4ed8; border: 1px solid #3b82f6; }
+
+.receipt-qr-footer.qr-cash { background: #fffbeb; border: 1.5px solid #f59e0b; border-radius: 14px; padding: 14px; }
+.receipt-qr-footer.qr-online { background: #f0fdf4; border: 1.5px solid #22c55e; border-radius: 14px; padding: 14px; }
+.receipt-qr-footer.qr-rib { background: #eff6ff; border: 1.5px solid #3b82f6; border-radius: 14px; padding: 14px; }
+
+.cash-pin-box {
+  margin-top: 10px; padding: 10px 12px; border-radius: 11px;
+  background: #fef3c7; border: 1px dashed #b45309; color: #78350f;
+}
+.cash-pin-digits {
+  font-size: 26px; font-weight: 900; letter-spacing: 7px; color: #92400e;
+  font-variant-numeric: tabular-nums; margin-top: 3px;
+}
+.cash-cert-banner {
+  margin-top: 12px; padding: 11px 13px; border-radius: 12px;
+  background: #f0fdf4; border: 1px solid #16a34a; color: #14532d;
+  font-size: 12.5px; line-height: 1.5;
+}
+
+.cash-box-panel { border: 1.5px solid rgba(180, 83, 9, 0.35); background: linear-gradient(180deg, var(--surface), var(--surface-2)); }
+.cash-box-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 720px) { .cash-box-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.cash-mini-card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 11px; padding: 10px 12px;
+}
+.cash-mini-card.highlight { border-color: #d97706; background: #fffbeb; }
+.cash-mini-lbl { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.cash-mini-val { font-size: 18px; font-weight: 800; margin-top: 3px; font-variant-numeric: tabular-nums; }
+
+.cash-drv-card {
+  border: 1px solid var(--border); border-radius: 14px; padding: 15px;
+  margin-bottom: 12px; background: var(--surface-2);
+}
+.cash-drv-card.has-due { border-left: 4px solid #d97706; }
+.cash-drv-card.has-shortage { border-left: 4px solid var(--danger); }
+.cash-drv-metrics {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 11px 0;
+}
+@media (max-width: 780px) { .cash-drv-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

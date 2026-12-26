@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=30" />
+  <link rel="stylesheet" href="/styles.css?v=31" />
 </head>
 <body>
   <div id="toast" class="toast"></div>
@@ -283,9 +283,17 @@
             <div style="display:flex;justify-content:space-between;font-size:17px;font-weight:800;margin-top:8px;"><span id="trTotalLabel">Total</span><span id="trTotal"></span></div>
             <div id="trPtsEarned" style="font-size:12px;color:var(--accent-dark);font-weight:600;margin-top:6px;"></div>
           </div>
-          <div class="receipt-qr-footer">
+          <div id="trCashCertBanner" class="cash-cert-banner" style="display:none;"></div>
+          <div id="trQrFooter" class="receipt-qr-footer">
+            <div id="trQrPayBadge" class="qr-mode-badge">QR Code WS</div>
             <img id="trClientQr" src="" alt="QR Code" />
-            <div style="font-size:12px;color:var(--muted);margin-top:8px;">QR code du ticket — à présenter lors de la remise.</div>
+            <div id="trCashPinBox" class="cash-pin-box" style="display:none;">
+              <div style="font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;">Code certification espèces (Client)</div>
+              <div id="trCashPinVal" class="cash-pin-digits">0000</div>
+              <div id="trCashBillInfo" style="font-size:11.5px;margin-top:4px;"></div>
+            </div>
+            <div id="trQrNote" style="font-size:12px;color:var(--muted);margin-top:8px;">QR code du ticket — à présenter lors de la remise.</div>
+            <div id="trQrSealVal" style="font-size:10.5px;color:var(--muted);margin-top:4px;font-family:monospace;"></div>
           </div>
         </div>
       </div>
@@ -498,11 +506,31 @@
             </div>
 
             <!-- Sous-onglets propres de la Comptabilité -->
-            <div class="seg" style="margin-bottom:0;">
+            <div class="seg" style="margin-bottom:0;flex-wrap:wrap;">
               <button type="button" id="accSubBtn-overview" class="active" onclick="setAccSubTab('overview')">Synthèse &amp; Restaurants</button>
+              <button type="button" id="accSubBtn-cash" onclick="setAccSubTab('cash')">Caisse Livreurs (Anti-Vol) <span id="accCashPendingBadge" class="pill pill-amber" style="font-size:10px;padding:1px 6px;margin-left:4px;display:none;">0 €</span></button>
               <button type="button" id="accSubBtn-clients" onclick="setAccSubTab('clients')">Clients &amp; Journal (Heures)</button>
               <button type="button" id="accSubBtn-tickets" onclick="setAccSubTab('tickets')">Ticket Commun &amp; Ticket Z</button>
               <button type="button" id="accSubBtn-calc" onclick="setAccSubTab('calc')">Calculateurs Pro</button>
+            </div>
+          </div>
+
+          <!-- Sous-vue 1B : CAISSE LIVREURS ANTI-VOL & CERTIFICATION ESPÈCES -->
+          <div id="accPane-cash" style="display:none;">
+            <div id="cashRecKpis" class="fin-hero-grid" style="margin-bottom:16px;"></div>
+            <div class="panel" style="margin-bottom:16px;">
+              <h3>
+                <div>
+                  <span>Suivi espèces par livreur (au centime près)</span>
+                  <div style="font-size:12px;color:var(--muted);font-weight:500;margin-top:2px;">Fond de caisse départ + Espèces certifiées QR/PIN = Argent exact que chaque livreur doit avoir sur lui.</div>
+                </div>
+                <button type="button" class="btn btn-soft btn-sm" onclick="refreshCashReconciliation(true)">Actualiser caisse</button>
+              </h3>
+              <div id="cashRecDriversList"></div>
+            </div>
+            <div class="panel">
+              <h3><span>Journal officiel des remises de caisse certifiées</span><span id="cashRecHandoversCount" style="font-size:12px;color:var(--muted);">0 remise(s)</span></h3>
+              <div class="fin-table-wrap" id="cashRecHandoversList"></div>
             </div>
           </div>
 
@@ -923,6 +951,15 @@
         <div id="drvQrTicket" style="margin-top:10px;"></div>
       </div>
 
+      <div id="drvCashBoxPanel" class="panel cash-box-panel" style="margin-bottom:16px;">
+        <h3>
+          <span>Ma Caisse Espèces Certifiée (en direct)</span>
+          <span id="drvCashOnHandPill" class="pill pill-amber">0,00 € sur moi</span>
+        </h3>
+        <div id="drvCashBoxGrid" class="cash-box-grid"></div>
+        <div id="drvCashFloatWarn" style="display:none;margin-top:10px;padding:9px 12px;border-radius:10px;background:var(--danger-soft);color:var(--danger);font-size:12px;font-weight:700;"></div>
+      </div>
+
       <div id="drvTourPanel" class="panel" style="display:none;margin-bottom:16px;border:1.5px solid var(--accent);">
         <h3><span id="drvTourTitle">Ma tournée optimisée</span><span id="drvTourSummaryPill" class="pill pill-open">0 km</span></h3>
         <div id="drvTourSavedHint" style="font-size:12.5px;color:var(--brand-dark);font-weight:600;margin-bottom:12px;"></div>
@@ -1177,13 +1214,19 @@
         <div class="pay-opt" id="payOptBankRib" data-pm="bank_rib" onclick="pickPay(this)" style="display:none;">Virement RIB</div>
         <div class="pay-opt" id="payOptCash" data-pm="cash" onclick="pickPay(this)">Espèces</div>
       </div>
-      <div id="cashChangeWrap" style="display:none;background:var(--surface-2);padding:10px 12px;border-radius:10px;margin-bottom:12px;">
-        <label style="margin-top:0;">Monnaie à prévoir</label>
-        <select id="coCashChange">
-          <option value="">Compte exact</option>
-          <option value="billet de 20 €">Billet de 20 €</option>
-          <option value="billet de 50 €">Billet de 50 €</option>
+      <div id="cashChangeWrap" style="display:none;background:var(--amber-soft);border:1px solid rgba(180,83,9,0.28);padding:12px;border-radius:12px;margin-bottom:12px;">
+        <label style="margin-top:0;color:var(--amber);">Avec quel billet payez-vous ? (pour la monnaie du livreur)</label>
+        <select id="coCashChange" onchange="updateCheckoutCashPreview()">
+          <option value="0">Compte exact (pas de monnaie à rendre)</option>
+          <option value="10">Billet de 10 €</option>
+          <option value="20">Billet de 20 €</option>
+          <option value="50">Billet de 50 €</option>
+          <option value="100">Billet de 100 €</option>
+          <option value="custom">Autre montant en espèces...</option>
         </select>
+        <input id="coCashCustomBill" type="number" min="1" max="500" step="0.5" placeholder="Ex : 30" style="display:none;margin-top:6px;" oninput="updateCheckoutCashPreview()" />
+        <div id="coCashChangePreview" style="font-size:12px;font-weight:700;color:#92400e;margin-top:7px;"></div>
+        <div style="font-size:11px;color:var(--muted);margin-top:4px;">Un <strong>QR Espèces certifié</strong> + un <strong>code PIN client à 4 chiffres</strong> seront générés pour sécuriser l’encaissement au centime près.</div>
       </div>
       <div style="background:var(--surface-2);border-radius:12px;padding:12px;font-size:13px;margin-bottom:12px;">
         <div style="display:flex;justify-content:space-between;"><span>Sous-total</span><span id="coSub"></span></div>
@@ -1362,6 +1405,44 @@
     </div>
   </div>
 
-  <script src="/app.js?v=30"></script>
+  <!-- Modal Certification Encaissement Espèces (Livreur -> Client) -->
+  <div id="driverCashCompleteModal" class="overlay">
+    <div class="modal" style="max-width:460px;">
+      <div class="modal-head"><h3>Certification Encaissement Espèces</h3><button class="close-x" onclick="closeModal('driverCashCompleteModal')">&times;</button></div>
+      <div id="dccOrderHeader" style="background:var(--amber-soft);border:1px solid rgba(180,83,9,0.3);border-radius:12px;padding:12px;margin-bottom:12px;color:#92400e;"></div>
+      <label style="margin-top:0;">Somme reçue du client (€)</label>
+      <input id="dccCashReceived" type="number" step="0.01" min="0" oninput="recalcDriverCashModal()" />
+      <div id="dccQuickBills" class="chips" style="margin-top:8px;"></div>
+      <div id="dccChangeBox" style="background:var(--surface-2);border:1px solid var(--border);border-radius:11px;padding:11px 13px;margin:10px 0;font-size:13px;"></div>
+      <label>Code PIN Espèces du client (4 chiffres) ou scan QR Espèces client</label>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <input id="dccClientPin" class="otp-input" type="text" inputmode="numeric" maxlength="4" placeholder="0000" style="letter-spacing:8px;" />
+        <button type="button" class="btn btn-soft btn-sm" onclick="driverScanClientQrInsideCashModal()">Scanner QR</button>
+      </div>
+      <div id="dccQrScanWrap" style="margin-top:8px;"></div>
+      <div id="dccSealInfo" style="font-size:11.5px;color:var(--brand-dark);font-weight:700;margin-top:6px;"></div>
+      <div id="dccErr" style="color:var(--danger);font-size:12px;font-weight:600;margin-top:6px;"></div>
+      <button type="button" class="btn btn-brand" style="width:100%;padding:12px;margin-top:14px;" onclick="submitDriverCashCompletion()">✓ Certifier l’encaissement &amp; clôturer</button>
+    </div>
+  </div>
+
+  <!-- Modal Admin : Validation Physique Remise en Caisse Livreur (Anti-Vol au centime près) -->
+  <div id="cashHandoverModal" class="overlay">
+    <div class="modal" style="max-width:480px;">
+      <div class="modal-head"><h3>Certifier remise en caisse</h3><button class="close-x" onclick="closeModal('cashHandoverModal')">&times;</button></div>
+      <div id="chDriverSummary" style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:12px;font-size:13px;line-height:1.55;margin-bottom:12px;"></div>
+      <label style="margin-top:0;">Montant physiquement compté et remis par le livreur (€) *</label>
+      <input id="chHandedInput" type="number" step="0.01" min="0" oninput="updateCashHandoverDiff()" />
+      <div id="chDiffBanner" style="margin-top:9px;padding:10px 12px;border-radius:10px;font-size:13px;font-weight:700;"></div>
+      <label>Nouveau fond de caisse (monnaie de départ confiée pour la suite, €)</label>
+      <input id="chNewFloatInput" type="number" step="0.5" min="0" placeholder="Laisser identique" />
+      <label>Notes (optionnel)</label>
+      <input id="chNotesInput" type="text" placeholder="Ex : Billets vérifiés en caisse par la direction" />
+      <div id="chErr" style="color:var(--danger);font-size:12px;font-weight:600;margin-top:8px;"></div>
+      <button type="button" class="btn btn-ink" style="width:100%;padding:12px;margin-top:14px;" onclick="submitAdminCashHandover()">Valider &amp; archiver la remise de caisse</button>
+    </div>
+  </div>
+
+  <script src="/app.js?v=31"></script>
 </body>
 </html>
