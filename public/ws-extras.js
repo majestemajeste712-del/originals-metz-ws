@@ -1,0 +1,266 @@
+/* WS Original's V2.1 — bureau, acceptation auto, tableau de bord, médias (s'ajoute à app.js sans le modifier) */
+(function () {
+  const $ = id => document.getElementById(id);
+
+  function wrap(name, after, before) {
+    const orig = window[name];
+    if (typeof orig !== 'function') return;
+    window[name] = function (...args) {
+      if (before && before.apply(this, args) === false) return;
+      const res = orig.apply(this, args);
+      const run = () => { try { after && after.apply(this, args); } catch (e) { console.warn(name, e); } };
+      if (res && typeof res.then === 'function') return res.then(v => { run(); return v; });
+      run();
+      return res;
+    };
+  }
+
+  // ---------- Panier bureau (colonne de droite) ----------
+  function renderDesktopCart() {
+    const el = $('desktopCart');
+    if (!el || typeof cart === 'undefined') return;
+    const count = cart.reduce((s, i) => s + i.qty, 0);
+    const sub = cart.reduce((s, i) => s + i.price * i.qty, 0);
+    const pick = typeof fulfillmentType !== 'undefined' && fulfillmentType === 'pickup';
+    const canPick = !(store && store.clickAndCollectEnabled === false);
+    const items = cart.length ? cart.map((c, i) => `
+      <div class="dc-row">
+        <div><strong>${esc(c.name)}</strong>${(c.displayDetails || c.instructions) ? `<div style="font-size:11.5px;color:var(--amber);">${esc(c.displayDetails || c.instructions)}</div>` : ''}
+        <div style="color:var(--muted);font-size:12px;">${euro(c.price * c.qty)}</div></div>
+        <div class="dc-qty"><button class="btn btn-soft btn-sm" onclick="deskCartQty(${i},-1)">−</button><strong>${c.qty}</strong><button class="btn btn-soft btn-sm" onclick="deskCartQty(${i},1)">+</button></div>
+      </div>`).join('') : '<div class="dc-empty">Votre panier est vide.<br/>Choisissez un plat dans la carte, il apparaîtra ici.</div>';
+    el.innerHTML = `
+      <div class="dc-head"><strong style="font-size:16px;">Votre commande</strong><span class="pill pill-neutral">${count} article${count > 1 ? 's' : ''}</span></div>
+      <div class="seg" style="margin-bottom:8px;">
+        <button class="${pick ? '' : 'active'}" onclick="setFulfillmentType('delivery')">Livraison</button>
+        ${canPick ? `<button class="${pick ? 'active' : ''}" onclick="setFulfillmentType('pickup')">À emporter</button>` : ''}
+      </div>
+      <div class="dc-items">${items}</div>
+      <div style="display:flex;justify-content:space-between;font-size:14px;"><span>Sous-total</span><strong>${euro(sub)}</strong></div>
+      <div style="font-size:11.5px;color:var(--muted);margin:4px 0 12px;">${pick ? 'Retrait gratuit au restaurant.' : 'Frais de livraison calculés selon votre adresse.'} Aucun minimum.</div>
+      <button class="btn btn-brand" style="width:100%;padding:13px;font-size:14.5px;" ${count ? '' : 'disabled'} onclick="openCheckoutModal()">Commander • ${euro(sub)}</button>`;
+  }
+  window.deskCartQty = function (i, d) {
+    if (!cart[i]) return;
+    cart[i].qty += d;
+    if (cart[i].qty <= 0) cart.splice(i, 1);
+    saveCart();
+  };
+  wrap('renderCartFloat', renderDesktopCart);
+
+  wrap('renderNavbar', function () {
+    if (hasAdminAccess(user) || hasDriverAccess(user)) return;
+    const nav = $('navActions');
+    if (nav && !nav.querySelector('.desk-nav')) {
+      nav.insertAdjacentHTML('afterbegin',
+        `<button class="btn btn-ghost btn-sm desk-only desk-nav" onclick="openClientSubTab('menu')">Carte</button>
+         <button class="btn btn-ghost btn-sm desk-only desk-nav" onclick="openClientSubTab('loyalty')">Fidélité</button>`);
+    }
+  });
+
+  // ---------- Bannière vidéo ----------
+  function applyHeroVideo() {
+    const card = document.querySelector('.hero-card');
+    if (!card || !store) return;
+    let v = $('heroVideo');
+    const url = store.heroVideoUrl;
+    if (!url) { if (v) v.remove(); $('heroVidToggle')?.remove(); return; }
+    if (!v) {
+      v = document.createElement('video');
+      v.id = 'heroVideo'; v.className = 'hero-video';
+      v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true;
+      v.setAttribute('playsinline', ''); v.setAttribute('muted', '');
+      card.insertBefore(v, card.firstChild);
+      const tg = document.createElement('button');
+      tg.id = 'heroVidToggle'; tg.className = 'pill pill-glass hero-vid-toggle'; tg.textContent = 'Activer le son';
+      tg.onclick = () => { v.muted = !v.muted; tg.textContent = v.muted ? 'Activer le son' : 'Couper le son'; };
+      card.appendChild(tg);
+    }
+    if (v.getAttribute('src') !== url) { v.src = url; v.play().catch(() => {}); }
+  }
+  wrap('renderStoreHero', applyHeroVideo);
+
+  // ---------- Cartes plats : vidéo au survol + animations ----------
+  wrap('renderMenu', function () {
+    document.querySelectorAll('#menuContainer .food-card').forEach(card => {
+      const m = /openProductModal\('([^']+)'\)/.exec(card.getAttribute('onclick') || '');
+      if (!m) return;
+      const it = menu.find(x => x.id === m[1]);
+      const media = card.querySelector('.food-media');
+      if (!it || !media) return;
+      if (it.mediaAnim && it.mediaAnim !== 'none') media.classList.add('anim-' + it.mediaAnim);
+      if (it.videoUrl && /\.gif(\?|$)/i.test(it.videoUrl)) {
+        const im = media.querySelector('img'); if (im) im.src = it.videoUrl;
+      } else if (it.videoUrl) {
+        const v = document.createElement('video');
+        v.className = 'card-video'; v.src = it.videoUrl; v.muted = true; v.loop = true; v.preload = 'none';
+        v.playsInline = true; v.setAttribute('playsinline', ''); v.poster = it.img || '';
+        media.insertBefore(v, media.firstChild);
+        media.insertAdjacentHTML('beforeend', '<span class="vid-badge">Vidéo</span>');
+        card.addEventListener('mouseenter', () => { media.classList.add('vid-on'); v.play().catch(() => {}); });
+        card.addEventListener('mouseleave', () => { media.classList.remove('vid-on'); v.pause(); });
+      }
+    });
+  });
+
+  wrap('openProductModal', function () {
+    if (!pmItem) return;
+    const img = $('pmImg');
+    let pv = $('pmVideo');
+    if (!pv) {
+      pv = document.createElement('video');
+      pv.id = 'pmVideo'; pv.controls = true; pv.loop = true; pv.muted = true; pv.playsInline = true;
+      pv.setAttribute('playsinline', '');
+      pv.style.cssText = 'width:100%;height:175px;object-fit:cover;border-radius:12px;margin-bottom:12px;display:none;background:#000;';
+      img.after(pv);
+    }
+    img.className = (pmItem.mediaAnim && pmItem.mediaAnim !== 'none') ? 'pm-anim-' + pmItem.mediaAnim : '';
+    if (pmItem.videoUrl && /\.gif(\?|$)/i.test(pmItem.videoUrl)) {
+      pv.pause(); pv.removeAttribute('src'); pv.style.display = 'none'; img.style.display = 'block'; img.src = pmItem.videoUrl;
+    } else if (pmItem.videoUrl) {
+      pv.src = pmItem.videoUrl; pv.style.display = 'block'; img.style.display = 'none'; pv.play().catch(() => {});
+    } else {
+      pv.pause(); pv.removeAttribute('src'); pv.style.display = 'none'; img.style.display = 'block';
+    }
+  });
+  wrap('closeModal', function (id) { if (id === 'itemModal') $('pmVideo')?.pause(); });
+
+  // ---------- Admin : barre rapide (acceptation auto, préparation, tout accepter) ----------
+  function pendingPaid() {
+    return (window.adminOrders || adminOrders || []).filter(o => o.status === 'AWAITING_ACCEPTANCE' && ['PAID', 'CASH_ON_DELIVERY'].includes(o.paymentStatus));
+  }
+  function updateQuickBar() {
+    if (typeof adminStore === 'undefined' || !adminStore) return;
+    const b = $('admAutoBtn');
+    if (b) {
+      b.textContent = adminStore.autoAcceptOrders ? 'Acceptation : automatique' : 'Acceptation : manuelle';
+      b.classList.toggle('on', Boolean(adminStore.autoAcceptOrders));
+    }
+    const pm = Number(adminStore.prepMinutesBeforeLate || 15);
+    document.querySelectorAll('#admPrepPills button').forEach(x => x.classList.toggle('active', Number(x.dataset.m) === pm));
+    const n = pendingPaid().length;
+    const a = $('admAcceptAllBtn');
+    if (a) { a.style.display = n > 0 ? 'inline-flex' : 'none'; a.textContent = `Tout accepter (${n})`; }
+  }
+  window.adminToggleAutoAccept = async function () {
+    try {
+      const r = await api('/api/admin/store', { method: 'PUT', body: JSON.stringify({ autoAcceptOrders: !adminStore.autoAcceptOrders }) });
+      adminStore = r.store; updateQuickBar();
+      const ma = $('asManualAccept'); if (ma) ma.checked = !adminStore.autoAcceptOrders;
+      showToast(adminStore.autoAcceptOrders ? 'Acceptation automatique activée.' : 'Acceptation manuelle activée.');
+    } catch (e) { showToast(e.message); }
+  };
+  window.adminSetPrep = async function (min) {
+    try {
+      const r = await api('/api/admin/store', { method: 'PUT', body: JSON.stringify({ prepMinutesBeforeLate: min }) });
+      adminStore = r.store; updateQuickBar(); showToast(`Préparation annoncée : ${min} min.`);
+    } catch (e) { showToast(e.message); }
+  };
+  window.adminAcceptAll = async function () {
+    try {
+      const r = await api('/api/admin/orders/accept-all', { method: 'POST', body: '{}' });
+      showToast(`${r.accepted} commande(s) acceptée(s).`);
+      if (typeof acknowledgeNewOrderAlarm === 'function') acknowledgeNewOrderAlarm();
+      await loadAdminState();
+    } catch (e) { showToast(e.message); }
+  };
+  wrap('renderAdminStoreBar', updateQuickBar);
+
+  // ---------- Admin : tableau de bord ----------
+  function dashCard(o, mode) {
+    const items = (o.items || []).map(i => `${i.qty}× ${esc(i.name)}`).join(', ');
+    let right = '';
+    if (mode === 'pend') right = `<div style="display:flex;gap:6px;margin-top:8px;"><button class="btn btn-brand btn-sm" style="flex:1" onclick="adminAcceptOrder('${o.id}')">Accepter</button><button class="btn btn-danger-soft btn-sm" onclick="adminRejectOrder('${o.id}')">Refuser</button></div>`;
+    if (mode === 'kit' && o.dueAt) right = `<span class="sla ${o.isLate ? 'late' : ''}" data-due="${esc(o.dueAt)}"></span>`;
+    if (mode === 'del') right = `<span style="color:var(--blue);font-weight:700;">${esc(o.driver?.name || 'Livreur')}</span>`;
+    return `<div class="dash-card ${o.isLate ? 'late' : ''}"><div class="row"><strong>${esc(o.orderNumber)} • ${esc(o.customerName)}</strong>${mode === 'pend' ? '' : right}</div>
+      <div class="its">${items}</div><div class="row" style="margin-top:6px;"><span style="color:var(--muted)">${o.fulfillmentType === 'pickup' ? 'À emporter' : 'Livraison'}${o.paymentStatus === 'CASH_ON_DELIVERY' ? ' • Espèces' : ''}</span><strong>${euro(o.total)}</strong></div>${mode === 'pend' ? right : ''}</div>`;
+  }
+  function renderAdminDashboard() {
+    const box = $('dashLive');
+    if (!box || typeof adminOrders === 'undefined') return;
+    const ok = o => ['PAID', 'CASH_ON_DELIVERY'].includes(o.paymentStatus);
+    const pend = adminOrders.filter(o => o.status === 'AWAITING_ACCEPTANCE' && ok(o));
+    const kit = adminOrders.filter(o => ['PREPARING', 'READY_FOR_PICKUP', 'SCHEDULED'].includes(o.status) && ok(o));
+    const del = adminOrders.filter(o => o.status === 'OUT_FOR_DELIVERY');
+    const col = (t, list, mode) => `<div class="dash-col"><h4><span>${t}</span><span>${list.length}</span></h4>${list.length ? list.map(o => dashCard(o, mode)).join('') : '<div class="dash-empty">Rien pour le moment.</div>'}</div>`;
+    box.innerHTML = col('À accepter', pend, 'pend') + col('En cuisine', kit, 'kit') + col('En livraison', del, 'del');
+    const bd = $('admDashBadge'); if (bd) bd.textContent = pend.length + kit.length + del.length;
+
+    const fl = $('dashFleet');
+    const drivers = (window.adminFleet || adminFleet)?.drivers || [];
+    if (fl) fl.innerHTML = drivers.length ? drivers.map(d => `
+      <div class="dash-line"><div><strong>${esc(d.fullName)}</strong> <span class="pill ${d.isOnline ? 'pill-open' : 'pill-neutral'}" style="font-size:10.5px;padding:2px 7px;">${d.isOnline ? 'En ligne' : 'Hors ligne'}</span>
+        <div style="font-size:11.5px;color:var(--muted);">${d.distanceToRestoKm != null ? d.distanceToRestoKm.toFixed(1).replace('.', ',') + ' km du resto' : 'GPS non partagé'} • ${d.carriedCount} commande(s)${d.route?.totalKm ? ` • tournée ${d.route.totalKm.toFixed(1).replace('.', ',')} km / ~${d.route.totalEtaMin} min` : ''}</div></div>
+        ${d.phone ? `<a class="btn btn-soft btn-sm" href="tel:${esc(d.phone)}">Appeler</a>` : ''}</div>`).join('')
+      : '<div class="dash-empty">Aucun livreur configuré.</div>';
+
+    const st = window._wsLastStats || {};
+    const since = st.serviceStartedAt ? Math.max(0.25, (Date.now() - new Date(st.serviceStartedAt).getTime()) / 3600000) : 1;
+    const pace = (st.serviceTotalWithDelivery || 0) / since;
+    const out = (menu || []).filter(m => !m.available).length;
+    const late = adminOrders.filter(o => o.status === 'PREPARING' && o.isLate).length;
+    const ins = $('dashInsights');
+    if (ins) ins.innerHTML = `
+      <div class="dash-line"><span>Chiffre du service</span><strong>${euro(st.serviceTotalWithDelivery || 0)}</strong></div>
+      <div class="dash-line"><span>Hors livraison</span><strong>${euro(st.serviceTotalWithoutDelivery || 0)}</strong></div>
+      <div class="dash-line"><span>Commandes / panier moyen</span><strong>${st.serviceOrdersCount || 0} • ${euro(st.serviceAvgWithDelivery || 0)}</strong></div>
+      <div class="dash-line"><span>Rythme</span><strong>${euro(pace)} / h</strong></div>
+      <div class="dash-line"><span>Plats en rupture</span><strong style="color:${out ? 'var(--amber)' : 'inherit'}">${out}</strong></div>
+      <div class="dash-line"><span>Commandes en retard</span><strong style="color:${late ? 'var(--danger)' : 'inherit'}">${late}</strong></div>
+      <div class="dash-line"><span>Espèces / en ligne</span><strong>${euro(st.serviceCashRevenue || 0)} / ${euro((st.serviceOnlineRevenue || 0) + (st.serviceRibRevenue || 0))}</strong></div>`;
+  }
+  window.renderAdminDashboard = renderAdminDashboard;
+  wrap('renderAdminOrders', () => { renderAdminDashboard(); updateQuickBar(); });
+  wrap('renderAdminFleet', renderAdminDashboard);
+  wrap('renderAdminStats', st => { window._wsLastStats = st || window._wsLastStats; renderAdminDashboard(); });
+
+  wrap('switchAdminTab', function (name) {
+    const d = $('admTab-dashboard');
+    if (d) d.style.display = name === 'dashboard' ? 'block' : 'none';
+    if (name === 'dashboard') { renderAdminDashboard(); if (typeof refreshAdminFleet === 'function') refreshAdminFleet(false); }
+    if (name === 'menu' && window.studioFillDishes) window.studioFillDishes();
+  });
+  let dashInit = false;
+  wrap('loadAdminState', function () {
+    renderAdminDashboard(); updateQuickBar();
+    if (window.studioFillDishes) window.studioFillDishes();
+    if (!dashInit) { dashInit = true; switchAdminTab('dashboard', $('tabBtnDashboard')); }
+  });
+
+  setInterval(() => {
+    document.querySelectorAll('.sla[data-due]').forEach(el => {
+      const diff = new Date(el.dataset.due).getTime() - Date.now();
+      const a = Math.abs(Math.round(diff / 1000));
+      const t = `${String(Math.floor(a / 60)).padStart(2, '0')}:${String(a % 60).padStart(2, '0')}`;
+      el.textContent = diff >= 0 ? t : `+${t} retard`;
+      el.classList.toggle('late', diff < 0);
+    });
+  }, 1000);
+
+  // ---------- Modal produit admin : vidéo + animation ----------
+  wrap('openEditProductModal', function (id) {
+    const m = menu.find(x => x.id === id); if (!m) return;
+    if ($('epVideo')) $('epVideo').value = m.videoUrl || '';
+    if ($('epAnim')) $('epAnim').value = m.mediaAnim || 'none';
+  });
+  const origSave = window.saveEditedProduct;
+  window.saveEditedProduct = async function () {
+    if (editingProductId && $('epVideo')) {
+      try {
+        await api(`/api/admin/menu/${editingProductId}`, { method: 'PUT', body: JSON.stringify({ videoUrl: $('epVideo').value.trim(), mediaAnim: $('epAnim').value }) });
+      } catch (e) { showToast(e.message); }
+    }
+    return origSave.apply(this, arguments);
+  };
+  window.editVideoFile = async function (input) {
+    const f = input.files?.[0]; if (!f) return;
+    if (f.size > 9 * 1024 * 1024) { showToast('Fichier trop lourd (9 Mo max).'); return; }
+    showToast('Envoi en cours…');
+    try {
+      const dataUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
+      const r = await api('/api/admin/upload-media', { method: 'POST', body: JSON.stringify({ dataUrl }) });
+      $('epVideo').value = r.url; showToast('Média importé. Enregistrez le produit.');
+    } catch (e) { showToast(e.message); }
+  };
+})();

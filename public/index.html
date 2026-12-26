@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=27" />
+  <link rel="stylesheet" href="/styles.css?v=29" />
 </head>
 <body>
   <div id="toast" class="toast"></div>
@@ -98,6 +98,7 @@
 
   <!-- ==================== VUE 1 : BOUTIQUE CLIENT V2 ==================== -->
   <div id="viewClient">
+    <aside id="desktopCart" class="desktop-cart" aria-label="Votre panier"></aside>
     <!-- Sélecteur Livraison / Click & Collect (façon Uber Eats) -->
     <div class="fulfill-bar">
       <div class="fulfill-switch">
@@ -287,6 +288,13 @@
         </div>
       </div>
       <div class="admin-header-actions">
+        <div class="admin-quick">
+          <button type="button" id="admAutoBtn" class="btn btn-soft btn-sm" onclick="adminToggleAutoAccept()" title="Accepter automatiquement les commandes payées">Acceptation : manuelle</button>
+          <div class="prep-pills" id="admPrepPills" title="Temps de préparation annoncé">
+            <button type="button" data-m="10" onclick="adminSetPrep(10)">10</button><button type="button" data-m="15" onclick="adminSetPrep(15)">15</button><button type="button" data-m="25" onclick="adminSetPrep(25)">25</button><button type="button" data-m="35" onclick="adminSetPrep(35)">35</button><span>min</span>
+          </div>
+          <button type="button" id="admAcceptAllBtn" class="btn btn-brand btn-sm" style="display:none;" onclick="adminAcceptAll()">Tout accepter</button>
+        </div>
         <button type="button" class="btn btn-soft btn-sm" onclick="openTicketZ('service')">Ticket Z</button>
         <button type="button" class="btn btn-soft btn-sm" onclick="adminStartNewService()">Nouveau service</button>
         <button id="admNotifBtn" class="btn btn-soft btn-sm" onclick="openAdminNotifModal()">Notifications <span id="admNotifBadge" class="badge-dot" style="display:none;">0</span></button>
@@ -337,7 +345,14 @@
         <div class="admin-nav-group">
           <div class="admin-nav-group-label">Exploitation</div>
           <div class="admin-nav-items">
-            <button id="tabBtnOrders" class="tab-btn active" onclick="switchAdminTab('orders',this)">
+            <button id="tabBtnDashboard" class="tab-btn active" onclick="switchAdminTab('dashboard',this)">
+              <span class="tab-btn-left">
+                <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>
+                Tableau de bord
+              </span>
+              <span id="admDashBadge" class="tab-count">0</span>
+            </button>
+            <button id="tabBtnOrders" class="tab-btn" onclick="switchAdminTab('orders',this)">
               <span class="tab-btn-left">
                 <svg class="ico" viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
                 Commandes
@@ -414,7 +429,14 @@
       </aside>
 
       <div class="admin-main">
-        <div id="admTab-orders">
+        <div id="admTab-dashboard">
+          <div id="dashLive" class="dash-grid"></div>
+          <div class="dash-bottom">
+            <div class="panel"><h3><span>Livreurs en direct</span><button type="button" class="btn btn-soft btn-sm" onclick="switchAdminTab('fleet')">Flotte & GPS</button></h3><div id="dashFleet"></div></div>
+            <div class="panel"><h3><span>Pilotage du service</span></h3><div id="dashInsights"></div></div>
+          </div>
+        </div>
+        <div id="admTab-orders" style="display:none;">
           <div class="orders-filter-row">
             <div class="orders-filter-pills" id="admOrdersFilters">
               <button type="button" class="filter-pill active" data-of="all" onclick="setAdminOrderFilter('all')">Toutes (<span id="ofCntAll">0</span>)</button>
@@ -650,6 +672,39 @@
     </div>
 
     <div id="admTab-menu" style="display:none;">
+      <div class="panel studio-panel" style="margin-bottom:16px;">
+        <h3><span>Studio IA médias</span><span style="font-size:12px;color:var(--muted);font-weight:500;">Vidéos promo • bannière animée • animations de plats</span></h3>
+        <div class="studio-grid">
+          <div>
+            <label style="margin-top:0;">Plat</label><select id="studioDish"></select>
+            <label>Ambiance</label>
+            <select id="studioStyle"><option value="grill">Grill & braise</option><option value="luxe">Luxe minimaliste</option><option value="neon">Street food néon</option><option value="chaud">Gourmand chaleureux</option></select>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+              <button type="button" class="btn btn-ink btn-sm" onclick="studioGenDish()">Créer la vidéo du plat (5 s)</button>
+              <button type="button" class="btn btn-soft btn-sm" onclick="studioGenReel()">Créer la vidéo de présentation du menu</button>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center;">
+              <select id="studioAnim" style="width:auto;"><option value="none">Aucune animation</option><option value="ken_burns">Zoom cinématique</option><option value="float_glow">Flottement doux</option><option value="steam_sizzle">Braise & vapeur</option><option value="spotlight_3d">Spotlight</option></select>
+              <button type="button" class="btn btn-soft btn-sm" onclick="studioApplyAnim(false)">Animer ce plat</button>
+              <button type="button" class="btn btn-soft btn-sm" onclick="studioApplyAnim(true)">Animer les plats populaires</button>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+              <label class="btn btn-ghost btn-sm" style="margin:0;cursor:pointer;">Importer une vidéo / GIF pour ce plat<input type="file" accept="video/mp4,video/webm,image/gif" style="display:none;" onchange="studioUploadFile(this,'dish')" /></label>
+              <label class="btn btn-ghost btn-sm" style="margin:0;cursor:pointer;">Importer une vidéo de bannière<input type="file" accept="video/mp4,video/webm" style="display:none;" onchange="studioUploadFile(this,'hero')" /></label>
+              <button type="button" class="btn btn-danger-soft btn-sm" onclick="studioRemoveHero()">Retirer la vidéo de bannière</button>
+            </div>
+          </div>
+          <div>
+            <video id="studioPreview" class="studio-preview" controls playsinline muted loop></video>
+            <div id="studioStatus" style="font-size:12px;color:var(--muted);margin:6px 0;">Gardez cet onglet visible pendant la création (environ 5 à 12 secondes).</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" id="studioPubDish" class="btn btn-brand btn-sm" disabled onclick="studioPublish('dish')">Publier sur ce plat</button>
+              <button type="button" id="studioPubHero" class="btn btn-brand btn-sm" disabled onclick="studioPublish('hero')">Publier en bannière</button>
+              <a id="studioDl" class="btn btn-soft btn-sm" style="display:none;" download="ws-video.webm">Télécharger</a>
+            </div>
+          </div>
+        </div>
+      </div>
       <div class="panel" style="margin-bottom:16px;">
         <h3><span>Catalogue &amp; stock en direct</span><input id="admMenuSearch" style="max-width:250px;padding:7px 11px;font-size:13px;" type="text" placeholder="Filtrer..." oninput="renderAdminMenu()" /></h3>
         <div id="admMenuList"></div>
@@ -1180,6 +1235,12 @@
         <div><label>Catégorie</label><input id="epCat" type="text" /></div>
       </div>
       <label>Description</label><textarea id="epDesc" rows="3"></textarea>
+      <label>Vidéo du plat (optionnel)</label>
+      <input id="epVideo" type="text" placeholder="/uploads/... ou https://..." />
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div><label>Importer vidéo / GIF</label><input type="file" accept="video/mp4,video/webm,image/gif" style="padding:6px;font-size:12px;" onchange="editVideoFile(this)" /></div>
+        <div><label>Animation de l’image</label><select id="epAnim"><option value="none">Aucune</option><option value="ken_burns">Zoom cinématique</option><option value="float_glow">Flottement doux</option><option value="steam_sizzle">Braise & vapeur</option><option value="spotlight_3d">Spotlight</option></select></div>
+      </div>
       <div class="toggle-row" style="margin-top:8px;"><span>Badge Populaire</span><label class="switch"><input id="epPopular" type="checkbox" /><span class="slider"></span></label></div>
       <div class="toggle-row"><span>En stock</span><label class="switch"><input id="epAvailable" type="checkbox" /><span class="slider"></span></label></div>
       <div style="display:flex;gap:8px;margin-top:16px;">
@@ -1328,6 +1389,8 @@
     </div>
   </div>
 
-  <script src="/app.js?v=28"></script>
+  <script src="/app.js?v=29"></script>
+  <script src="/ws-extras.js?v=29"></script>
+  <script src="/aiStudio.js?v=29"></script>
 </body>
 </html>
