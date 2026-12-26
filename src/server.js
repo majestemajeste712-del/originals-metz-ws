@@ -2,6 +2,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const QRCode = require('qrcode');
 const db = require('./db');
 const realtime = require('./realtime');
@@ -20,21 +21,45 @@ app.set('trust proxy', 1);
 app.use(express.json({ limit: '5mb' }));
 app.use(security.securityHeadersAndShield);
 
-// Health check (Render + UptimeRobot ping pour garder le site éveillé 24h/24 gratuitement)
-app.get('/health', (req, res) => {
-  res.json({ ok: true, db: db.getDbMode(), time: new Date().toISOString() });
+// Compression Gzip native haute performance (divise le poids JSON/HTML/JS/CSS par ~4 sans dépendance externe)
+app.use((req, res, next) => {
+  if (req.path === '/api/events' || req.path.startsWith('/uploads/')) return next();
+  const ae = String(req.headers['accept-encoding'] || '');
+  if (!ae.includes('gzip')) return next();
+
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    const str = JSON.stringify(body);
+    if (str.length < 1024) return origJson(body);
+    zlib.gzip(Buffer.from(str, 'utf8'), { level: 4 }, (err, gz) => {
+      if (err || res.headersSent) return origJson(body);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', gz.length);
+      res.end(gz);
+    });
+    return res;
+  };
+  next();
 });
 
-// Images uploadées servies depuis la base de données (persistantes même sur Render Free !)
+// Health check (Render + UptimeRobot ping pour garder le site éveillé 24h/24)
+app.get('/health', (req, res) => {
+  res.json({ ok: true, db: db.getDbMode(), sse: realtime.getStats().totalClients, time: new Date().toISOString() });
+});
+
+// Images uploadées servies depuis le cache RAM / base de données (persistantes & ultra-rapides)
 app.get('/uploads/:filename', async (req, res, next) => {
   const fname = path.basename(String(req.params.filename || ''));
   if (!/^[a-zA-Z0-9._-]+$/.test(fname)) return res.status(400).end();
   try {
     const asset = await db.getMediaAsset(fname);
     if (asset) {
-      const buf = Buffer.from(asset.data_b64, 'base64');
+      const buf = asset.buffer || Buffer.from(asset.data_b64, 'base64');
       res.setHeader('Content-Type', asset.mime_type);
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+      res.setHeader('Content-Length', buf.length);
       return res.send(buf);
     }
   } catch {}
@@ -128,33 +153,95 @@ function requirePerm(permKey) {
   };
 }
 
+// Cache géocodage RAM (max 1 000 adresses, TTL 24h) + API Adresse France (50+ req/s) avec fallback Nominatim
+const geoCache = new Map();
+function geoCacheGet(key) {
+  const hit = geoCache.get(key);
+  if (!hit) return undefined;
+  if (Date.now() > hit.exp) { geoCache.delete(key); return undefined; }
+  return hit.val;
+}
+function geoCacheSet(key, val) {
+  if (geoCache.size >= 1000) {
+    const first = geoCache.keys().next().value;
+    if (first) geoCache.delete(first);
+  }
+  geoCache.set(key, { val, exp: Date.now() + 24 * 60 * 60 * 1000 });
+}
+
 async function geocodeAddress(address) {
-  if (!address || String(address).trim().length < 4) return null;
+  const clean = String(address || '').trim();
+  if (clean.length < 4) return null;
+  const key = 'fwd:' + clean.toLowerCase();
+  const cached = geoCacheGet(key);
+  if (cached !== undefined) return cached;
+
+  // 1. API Adresse officielle France (rapide, sans blocage 1 req/s, ultra précise sur Metz)
   try {
-    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(address)}`;
+    const banUrl = `https://api-adresse.data.gouv.fr/search/?q=${encodeURIComponent(clean)}&limit=1`;
+    const r = await fetch(banUrl, { signal: AbortSignal.timeout(2500) });
+    if (r.ok) {
+      const d = await r.json();
+      const coords = d?.features?.[0]?.geometry?.coordinates;
+      if (Array.isArray(coords) && coords.length === 2) {
+        const res = { lat: Number(coords[1]), lng: Number(coords[0]) };
+        geoCacheSet(key, res);
+        return res;
+      }
+    }
+  } catch {}
+
+  // 2. Fallback OpenStreetMap Nominatim
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(clean)}`;
     const r = await fetch(url, {
-      headers: { 'User-Agent': 'WS-Originals-Delivery/2.2' },
-      signal: AbortSignal.timeout(3500)
+      headers: { 'User-Agent': 'WS-Originals-Delivery/2.3' },
+      signal: AbortSignal.timeout(3000)
     });
     const data = await r.json();
-    if (Array.isArray(data) && data[0]) return { lat: Number(data[0].lat), lng: Number(data[0].lon) };
+    if (Array.isArray(data) && data[0]) {
+      const res = { lat: Number(data[0].lat), lng: Number(data[0].lon) };
+      geoCacheSet(key, res);
+      return res;
+    }
   } catch {}
   return null;
 }
 
 async function reverseGeocode(lat, lng) {
+  const rLat = Number(lat).toFixed(4);
+  const rLng = Number(lng).toFixed(4);
+  const key = `rev:${rLat},${rLng}`;
+  const cached = geoCacheGet(key);
+  if (cached !== undefined) return cached;
+
+  try {
+    const banUrl = `https://api-adresse.data.gouv.fr/reverse/?lon=${encodeURIComponent(lng)}&lat=${encodeURIComponent(lat)}`;
+    const r = await fetch(banUrl, { signal: AbortSignal.timeout(2500) });
+    if (r.ok) {
+      const d = await r.json();
+      const label = d?.features?.[0]?.properties?.label;
+      if (label) {
+        geoCacheSet(key, label);
+        return label;
+      }
+    }
+  } catch {}
+
   try {
     const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}`;
     const r = await fetch(url, {
-      headers: { 'User-Agent': 'WS-Originals-Delivery/2.2' },
-      signal: AbortSignal.timeout(3500)
+      headers: { 'User-Agent': 'WS-Originals-Delivery/2.3' },
+      signal: AbortSignal.timeout(3000)
     });
     const data = await r.json();
     if (data && data.address) {
       const a = data.address;
       const road = [a.house_number, a.road || a.pedestrian || a.suburb].filter(Boolean).join(' ');
       const city = [a.postcode, a.city || a.town || a.village].filter(Boolean).join(' ');
-      return [road, city].filter(Boolean).join(', ') || data.display_name;
+      const label = [road, city].filter(Boolean).join(', ') || data.display_name;
+      geoCacheSet(key, label);
+      return label;
     }
   } catch {}
   return null;
@@ -189,13 +276,16 @@ async function dispatchOrderToKitchen(order, baseUrl) {
     body: `${fresh.customerName} (${fresh.customerPhone}) • ${(fresh.items || []).map(i => `${i.qty}x ${i.name}`).join(', ')}`,
     orderId: fresh.id
   });
+  const [stats, unreadNotifications] = await Promise.all([
+    db.getTodayStats(),
+    db.getUnreadNotificationCount()
+  ]);
   realtime.emit('admin', 'order_new', {
     order: fresh,
     printResult,
-    stats: await db.getTodayStats(),
+    stats,
     notification: notif,
-    unreadNotifications: await db.getUnreadNotificationCount(),
-    users: await db.getAllUsersWithStats()
+    unreadNotifications
   });
   if (fresh.status === 'PREPARING' && fresh.fulfillmentType !== 'pickup') {
     realtime.emit('driver', 'order_new', { order: fresh });
@@ -215,7 +305,20 @@ async function computeFleetSnapshot() {
   return dispatchEngine.buildFleetOverview(store, drivers, activeDeliveryOrders);
 }
 
-async function emitFleetSnapshot({ notifyDrivers = true } = {}) {
+let fleetEmitTimer = null;
+let lastFleetEmitAt = 0;
+async function emitFleetSnapshot({ notifyDrivers = true, immediate = false } = {}) {
+  const now = Date.now();
+  if (!immediate && (now - lastFleetEmitAt) < 1500) {
+    if (!fleetEmitTimer) {
+      fleetEmitTimer = setTimeout(async () => {
+        fleetEmitTimer = null;
+        try { await emitFleetSnapshot({ notifyDrivers, immediate: true }); } catch {}
+      }, 1500);
+    }
+    return null;
+  }
+  lastFleetEmitAt = now;
   const fleet = await computeFleetSnapshot();
   realtime.emit('admin', 'fleet_updated', { fleet });
   if (notifyDrivers) {
@@ -347,7 +450,7 @@ async function assignOrdersToDriverInternal(driverUser, orderIds, baseUrl, { sta
     realtime.emit('admin', 'order_updated', { order: fresh });
     realtime.emit('driver', 'order_updated', { order: fresh });
   }
-  const fleet = await emitFleetSnapshot();
+  const fleet = (await emitFleetSnapshot({ immediate: true })) || await computeFleetSnapshot();
   return { route, carriedOrders: await db.getDriverCarriedOrders(driverUser.id), fleet };
 }
 
@@ -435,7 +538,7 @@ app.get('/api/loyalty/me', requireAuth, async (req, res) => {
 });
 
 // --- AUTHENTIFICATION ---
-app.post('/api/auth/register', security.rateLimit('register', 8, 10 * 60 * 1000), async (req, res) => {
+app.post('/api/auth/register', security.rateLimit('register', 25, 10 * 60 * 1000), async (req, res) => {
   try {
     let { lat, lng, address } = req.body;
     if ((lat == null || lng == null) && address) {
@@ -449,8 +552,7 @@ app.post('/api/auth/register', security.rateLimit('register', 8, 10 * 60 * 1000)
       body: `${created.user.phone} • ${created.user.address}`
     });
     realtime.emit('admin', 'user_registered', {
-      user: created.user,
-      users: await db.getAllUsersWithStats(),
+      user: { ...created.user, ordersCount: 0, totalSpent: 0, lastOrderAt: null },
       notification: notif,
       unreadNotifications: await db.getUnreadNotificationCount()
     });
@@ -460,7 +562,7 @@ app.post('/api/auth/register', security.rateLimit('register', 8, 10 * 60 * 1000)
   }
 });
 
-app.post('/api/auth/login', security.rateLimit('login', 12, 5 * 60 * 1000), async (req, res) => {
+app.post('/api/auth/login', security.rateLimit('login', 30, 5 * 60 * 1000), async (req, res) => {
   try {
     const result = await db.loginAccount({
       identifier: req.body.identifier || req.body.phone || req.body.username,
@@ -508,7 +610,6 @@ app.post('/api/reviews', requireAuth, requirePerm('canReview'), security.rateLim
     });
     realtime.emit('admin', 'review_new', {
       review: fullRev,
-      reviews: allAdminReviews,
       notification: notif,
       unreadNotifications: await db.getUnreadNotificationCount()
     });
@@ -597,8 +698,7 @@ app.post('/api/orders/checkout', requireAuth, requirePerm('canOrder'), security.
       realtime.emit('admin', 'order_pending_payment', {
         order: transferOrder,
         notification: notif,
-        unreadNotifications: await db.getUnreadNotificationCount(),
-        users: await db.getAllUsersWithStats()
+        unreadNotifications: await db.getUnreadNotificationCount()
       });
       return res.status(201).json({
         order: enriched,
@@ -1078,7 +1178,7 @@ app.post('/api/admin/fleet/unassign', requirePerm('canManageOrders'), async (req
     const fresh = await db.getOrderById(ord.id);
     realtime.emit('admin', 'order_updated', { order: fresh });
     realtime.emit('driver', 'order_updated', { order: fresh });
-    const fleet = await emitFleetSnapshot();
+    const fleet = (await emitFleetSnapshot({ immediate: true })) || await computeFleetSnapshot();
     res.json({ ok: true, order: fresh, fleet });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -1088,9 +1188,9 @@ app.post('/api/admin/fleet/unassign', requirePerm('canManageOrders'), async (req
 app.post('/api/admin/fleet/create-driver', requirePerm('canManageUsers'), async (req, res) => {
   try {
     const drv = await db.createDriverAccount(req.body);
-    const [users, fleet] = await Promise.all([db.getAllUsersWithStats(), emitFleetSnapshot()]);
+    const [users, fleet] = await Promise.all([db.getAllUsersWithStats(), emitFleetSnapshot({ immediate: true })]);
     realtime.emit('admin', 'users_updated', { users });
-    res.status(201).json({ driver: drv, users, fleet });
+    res.status(201).json({ driver: drv, users, fleet: fleet || await computeFleetSnapshot() });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -1707,8 +1807,11 @@ app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
 });
 
-// --- SURVEILLANCE AUTOMATIQUE ---
+// --- SURVEILLANCE AUTOMATIQUE (verrou anti-chevauchement) ---
+let cronRunning = false;
 setInterval(async () => {
+  if (cronRunning) return;
+  cronRunning = true;
   try {
     const store = await db.getStore();
     const now = Date.now();
@@ -1747,14 +1850,28 @@ setInterval(async () => {
     }
   } catch (err) {
     console.error('[CRON]', err.message);
+  } finally {
+    cronRunning = false;
   }
 }, 10000);
 
+process.on('unhandledRejection', (err) => {
+  console.error('[UNHANDLED REJECTION]', err?.message || err);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[UNCAUGHT EXCEPTION]', err?.message || err);
+});
+
+let activeHttpServer = null;
 async function startServer(port) {
   await db.init();
   const server = app.listen(port, '0.0.0.0', () => {
     console.log(`\n🚀 Original’s WS (${db.getDbMode().toUpperCase()}) prêt sur http://localhost:${port}\n`);
   });
+  activeHttpServer = server;
+  // Évite les erreurs 502 Bad Gateway derrière Render / Cloudflare sous forte charge
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE' && !process.env.PORT) {
       startServer(port + 1);
@@ -1764,5 +1881,10 @@ async function startServer(port) {
     }
   });
 }
+
+process.on('SIGTERM', () => {
+  if (activeHttpServer) activeHttpServer.close(() => process.exit(0));
+  else process.exit(0);
+});
 
 startServer(DEFAULT_PORT);

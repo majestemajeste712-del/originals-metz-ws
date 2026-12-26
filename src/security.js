@@ -145,9 +145,9 @@ function securityHeadersAndShield(req, res, next) {
     });
   }
 
-  // Rate limit global : 160 requêtes / minute par IP
-  if (req.path.startsWith('/api/') && req.path !== '/api/events') {
-    if (!checkRate(`global:${ip}`, 160, 60 * 1000)) {
+  // Rate limit global adapté haute charge (Wi-Fi partagés / 4G NAT) : 450 req/min par IP
+  if (req.path.startsWith('/api/') && req.path !== '/api/events' && !req.path.startsWith('/api/admin/')) {
+    if (!checkRate(`global:${ip}`, 450, 60 * 1000)) {
       addStrike(ip, 'Flood API excessif');
       return res.status(429).json({ error: 'Trop de requêtes. Patientez quelques secondes.' });
     }
@@ -195,7 +195,11 @@ function inspectCheckoutAntiCheat(req, res, next) {
       }
     }
   }
-  if (!checkRate(`checkout:${ip}`, 8, 5 * 60 * 1000)) {
+  // Limite par utilisateur (6 cmd / 5 min) + limite large par IP (30 cmd / 5 min pour Wi-Fi / 4G partagés)
+  if (req.user?.id && !checkRate(`checkout-usr:${req.user.id}`, 6, 5 * 60 * 1000)) {
+    return res.status(429).json({ error: 'Vous avez déjà passé plusieurs commandes récemment. Patientez quelques minutes.' });
+  }
+  if (!checkRate(`checkout:${ip}`, 30, 5 * 60 * 1000)) {
     addStrike(ip, 'Spam de commandes');
     return res.status(429).json({ error: 'Trop de commandes en peu de temps. Patientez quelques minutes.' });
   }

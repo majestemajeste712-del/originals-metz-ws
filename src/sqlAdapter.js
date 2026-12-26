@@ -35,9 +35,14 @@ function createAdapter() {
     const pool = new Pool({
       connectionString: dbUrl,
       ssl: isLocal ? false : { rejectUnauthorized: false },
-      max: 10,
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 10000
+      max: Math.max(10, Math.min(50, Number(process.env.PG_POOL_MAX) || 20)),
+      idleTimeoutMillis: 20000,
+      connectionTimeoutMillis: 8000,
+      keepAlive: true,
+      statement_timeout: 15000
+    });
+    pool.on('error', (err) => {
+      console.error('[PG POOL]', err.message);
     });
 
     const wrapClient = (runner) => ({
