@@ -84,6 +84,7 @@ function defaultStoreConfig() {
     minOrder: 0,
     prepMinutesBeforeLate: 15,
     autoAcceptOrders: false,
+    heroVideoUrl: '',
     allowCashPayment: true,
     allowBankTransfer: false,
     paymentProvider: 'test', // 'test' | 'sumup' | 'bank_rib' | 'stripe'
@@ -326,6 +327,8 @@ async function init() {
     await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS loyalty_discount DOUBLE PRECISION DEFAULT 0;');
     await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_id TEXT;');
     await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS route_stop_index INTEGER DEFAULT 0;');
+    await db.exec('ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS video_url TEXT;');
+    await db.exec("ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS media_anim TEXT DEFAULT 'none';");
     const tables = [
       'store_settings', 'users', 'sessions', 'menu_items', 'orders', 'order_messages',
       'reviews', 'polls', 'poll_votes', 'admin_notifications', 'media_assets', 'promo_codes', 'loyalty_history'
@@ -353,6 +356,9 @@ async function init() {
     await addOrdCol('loyalty_discount', 'DOUBLE PRECISION DEFAULT 0');
     await addOrdCol('driver_id', 'TEXT');
     await addOrdCol('route_stop_index', 'INTEGER DEFAULT 0');
+    const menuCols = await db.all('PRAGMA table_info(menu_items)');
+    if (!menuCols.some(c => c.name === 'video_url')) await db.exec('ALTER TABLE menu_items ADD COLUMN video_url TEXT;');
+    if (!menuCols.some(c => c.name === 'media_anim')) await db.exec("ALTER TABLE menu_items ADD COLUMN media_anim TEXT DEFAULT 'none';");
   }
 
   // Codes promo V2 d'exemple (éditables / supprimables par ADMINSHOP)
@@ -476,11 +482,14 @@ async function getMediaAsset(filename) {
   const row = await getDb().get('SELECT filename, mime_type, data_b64 FROM media_assets WHERE filename = ?', [filename]);
   if (!row) return null;
   const entry = { filename: row.filename, mime_type: row.mime_type, buffer: Buffer.from(row.data_b64, 'base64') };
-  if (cache.media.size >= 40) {
+  let total = entry.buffer.length;
+  for (const v of cache.media.values()) total += v.buffer.length;
+  while ((cache.media.size >= 40 || total > 24 * 1024 * 1024) && cache.media.size) {
     const firstKey = cache.media.keys().next().value;
-    if (firstKey) cache.media.delete(firstKey);
+    total -= cache.media.get(firstKey).buffer.length;
+    cache.media.delete(firstKey);
   }
-  cache.media.set(filename, entry);
+  if (entry.buffer.length < 12 * 1024 * 1024) cache.media.set(filename, entry);
   return entry;
 }
 
@@ -592,6 +601,10 @@ async function updateStore(patch) {
     'prepMinutesBeforeLate', 'autoAcceptOrders', 'allowCashPayment', 'allowBankTransfer', 'paymentProvider',
     'sumupMerchantCode', 'bankHolderName', 'bankName', 'bankVisaPayoutNote', 'baseUrl', 'orderCounter', 'serviceStartedAt'
   ];
+  if (patch.heroVideoUrl !== undefined) {
+    const hv = String(patch.heroVideoUrl || '').trim();
+    next.heroVideoUrl = (hv === '' || hv.startsWith('/uploads/') || hv.startsWith('https://')) ? hv.slice(0, 300) : current.heroVideoUrl;
+  }
   for (const k of allowed) {
     if (patch[k] !== undefined) next[k] = patch[k];
   }
@@ -919,6 +932,7 @@ async function getMenuWithRatings(includeRatings = false) {
     return {
       id: r.id, category: r.category, name: r.name, price: Number(r.price),
       desc: r.desc || '', img: r.img || '', popular: Boolean(r.popular),
+      videoUrl: r.video_url || '', mediaAnim: r.media_anim || 'none',
       customizable: Boolean(r.customizable), available: Boolean(r.available),
       ratingAvg: st.avg, ratingCount: st.count
     };
@@ -968,6 +982,12 @@ async function updateMenuItem(itemId, data) {
     if (!s) return fallback;
     return (s.startsWith('https://') || s.startsWith('http://') || s.startsWith('/')) ? s : fallback;
   };
+  const ANIMS = ['none', 'ken_burns', 'float_glow', 'steam_sizzle', 'spotlight_3d'];
+  const nextVideo = data.videoUrl !== undefined
+    ? ((String(data.videoUrl).startsWith('/uploads/') || String(data.videoUrl).startsWith('https://')) ? String(data.videoUrl).slice(0, 300) : '')
+    : (cur.video_url || '');
+  const nextAnim = data.mediaAnim !== undefined && ANIMS.includes(data.mediaAnim) ? data.mediaAnim : (cur.media_anim || 'none');
+  await db.run('UPDATE menu_items SET video_url = ?, media_anim = ? WHERE id = ?', [nextVideo, nextAnim, itemId]);
   await db.run(`
     UPDATE menu_items
     SET name = ?, category = ?, price = ?, "desc" = ?, img = ?, popular = ?, customizable = ?, available = ?
@@ -1699,6 +1719,10 @@ async function getActiveKitchenAndScheduledOrders() {
   const rows = await getDb().all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND status IN ('PREPARING', 'SCHEDULED')");
   return Promise.all(rows.map(r => mapOrder(r, false)));
 }
+async function getPendingAcceptanceOrders() {
+  const rows = await getDb().all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND status = 'AWAITING_ACCEPTANCE' ORDER BY created_at ASC LIMIT 50");
+  return Promise.all(rows.map(r => mapOrder(r, false)));
+}
 async function getDriverActiveOrders() {
   const rows = await getDb().all("SELECT * FROM orders WHERE payment_status IN ('PAID', 'CASH_ON_DELIVERY') AND COALESCE(fulfillment_type, 'delivery') = 'delivery' AND status IN ('PREPARING', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY') ORDER BY created_at DESC LIMIT 50");
   return Promise.all(rows.map(r => mapOrder(r, false)));
@@ -2029,6 +2053,6 @@ module.exports = {
   createOrder, markOrderPaidAtomic, acceptOrderAtomic, rejectOrderAtomic, updateOrderFields, addOrderMessage,
   createDriverAccount, getDriversFleet, getUserById, updateDriverPresence, getDriverCarriedOrders,
   getOrderById, getOrderByTicketToken, getOrderByClientToken, getOrderByStripeSession,
-  getUserOrders, getRecentPaidOrders, getActiveKitchenAndScheduledOrders, getDriverActiveOrders,
+  getUserOrders, getRecentPaidOrders, getActiveKitchenAndScheduledOrders, getPendingAcceptanceOrders, getDriverActiveOrders,
   getTodayStats, startNewServiceShift, getOrdersForExport, getAdvancedAnalytics
 };

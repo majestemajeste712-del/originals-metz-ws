@@ -18,7 +18,9 @@ const UPLOADS_DIR = path.join(__dirname, '..', 'public', 'uploads');
 try { if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true }); } catch {}
 
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '5mb' }));
+const bigJson = express.json({ limit: '18mb' });
+const smallJson = express.json({ limit: '5mb' });
+app.use((req, res, next) => (req.path === '/api/admin/upload-media' ? bigJson : smallJson)(req, res, next));
 app.use(security.securityHeadersAndShield);
 
 // Compression Gzip native haute performance (divise le poids JSON/HTML/JS/CSS par ~4 sans dépendance externe)
@@ -58,9 +60,24 @@ app.get('/uploads/:filename', async (req, res, next) => {
     if (asset) {
       const buf = asset.buffer || Buffer.from(asset.data_b64, 'base64');
       res.setHeader('Content-Type', asset.mime_type);
+      res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+      const range = String(req.headers.range || '').match(/^bytes=(\d*)-(\d*)$/);
+      if (range && (range[1] || range[2])) {
+        let start = range[1] ? parseInt(range[1], 10) : buf.length - parseInt(range[2], 10);
+        let end = range[1] && range[2] ? parseInt(range[2], 10) : buf.length - 1;
+        start = Math.max(0, start); end = Math.min(buf.length - 1, end);
+        if (start > end || start >= buf.length) {
+          res.setHeader('Content-Range', `bytes */${buf.length}`);
+          return res.status(416).end();
+        }
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${buf.length}`);
+        res.setHeader('Content-Length', end - start + 1);
+        return res.end(buf.subarray(start, end + 1));
+      }
       res.setHeader('Content-Length', buf.length);
-      return res.send(buf);
+      return res.end(buf);
     }
   } catch {}
   next();
@@ -1399,6 +1416,58 @@ app.post('/api/admin/upload-image', requirePerm('canManageMenu'), async (req, re
     await db.saveMediaAsset(filename, mime, b64);
     try { fs.writeFileSync(path.join(UPLOADS_DIR, filename), buf); } catch {}
     res.status(201).json({ url: `/uploads/${filename}` });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Upload média (images, GIF animés, vidéos MP4/WebM) persistant en base
+app.post('/api/admin/upload-media', requirePerm('canManageMenu'), async (req, res) => {
+  try {
+    const dataUrl = String(req.body?.dataUrl || '');
+    const match = dataUrl.match(/^data:((?:image\/(?:jpeg|png|webp|gif))|(?:video\/(?:mp4|webm)))(?:;[a-z0-9=._-]+)*;base64,([A-Za-z0-9+/=]+)$/i);
+    if (!match) return res.status(400).json({ error: 'Format non supporté (JPG, PNG, WEBP, GIF, MP4 ou WebM).' });
+    const mime = match[1].toLowerCase();
+    const extMap = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'video/mp4': 'mp4', 'video/webm': 'webm' };
+    const buf = Buffer.from(match[2], 'base64');
+    if (buf.length > 12 * 1024 * 1024) return res.status(400).json({ error: 'Fichier trop lourd (12 Mo max).' });
+    const filename = `media-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${extMap[mime]}`;
+    await db.saveMediaAsset(filename, mime, match[2]);
+    res.status(201).json({ url: `/uploads/${filename}`, mediaType: mime.startsWith('video') ? 'video' : 'image' });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Accepte d'un coup toutes les commandes payées en attente
+app.post('/api/admin/orders/accept-all', requirePerm('canManageOrders'), async (req, res) => {
+  try {
+    const store = await db.getStore();
+    const baseUrl = await getBaseUrl(req);
+    const pending = await db.getPendingAcceptanceOrders();
+    const prepMs = (Number(store.prepMinutesBeforeLate) || 15) * 60 * 1000;
+    let accepted = 0;
+    for (const order of pending) {
+      const now = Date.now();
+      const schedMs = order.scheduledFor ? new Date(order.scheduledFor).getTime() : null;
+      const targetStatus = (schedMs && schedMs > now + prepMs) ? 'SCHEDULED' : 'PREPARING';
+      const targetDue = schedMs ? Math.max(now + prepMs, schedMs) : now + prepMs;
+      const acc = await db.acceptOrderAtomic(order.id, targetStatus, new Date(targetDue).toISOString());
+      if (!acc) continue;
+      accepted++;
+      if (acc.status === 'PREPARING' && store.printer?.autoPrint) {
+        printer.printKitchenTicket(acc, `${baseUrl}/?ticket=${acc.ticketQrToken}`).catch(() => {});
+      }
+      const fresh = await db.getOrderById(order.id);
+      const enriched = await enrichOrderWithQr(fresh, baseUrl);
+      realtime.emit(`order:${fresh.id}`, 'order_accepted', { order: enriched });
+      realtime.emit(`order:${fresh.id}`, 'order_updated', { order: enriched });
+      realtime.emit('admin', 'order_updated', { order: fresh });
+      if (fresh.status === 'PREPARING' && fresh.fulfillmentType !== 'pickup') realtime.emit('driver', 'order_new', { order: fresh });
+    }
+    realtime.emit('admin', 'order_updated', { stats: await db.getTodayStats() });
+    await emitFleetSnapshot();
+    res.json({ accepted });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
