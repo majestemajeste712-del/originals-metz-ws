@@ -2514,9 +2514,28 @@ async function adminScheduleOpen() {
 }
 
 let adminOrderFilter = 'all';
+let adminOrdersLimit = 50;
+let adminUsersLimit = 60;
+let _admOrdRenderT = null;
+let _admUsrRenderT = null;
+let _admFleetRenderT = null;
+
+function scheduleAdminOrdersRender() {
+  if (_admOrdRenderT) return;
+  _admOrdRenderT = setTimeout(() => { _admOrdRenderT = null; renderAdminOrders(); }, 100);
+}
+function scheduleAdminUsersRender() {
+  if (_admUsrRenderT) return;
+  _admUsrRenderT = setTimeout(() => { _admUsrRenderT = null; renderAdminUsers(); }, 150);
+}
+function scheduleAdminFleetRender() {
+  if (_admFleetRenderT) return;
+  _admFleetRenderT = setTimeout(() => { _admFleetRenderT = null; renderAdminFleet(); }, 150);
+}
 
 function setAdminOrderFilter(f) {
   adminOrderFilter = f || 'all';
+  adminOrdersLimit = 50;
   document.querySelectorAll('#admOrdersFilters .filter-pill').forEach(b => {
     b.classList.toggle('active', b.dataset.of === adminOrderFilter);
   });
@@ -2556,7 +2575,8 @@ function renderAdminOrders() {
     grid.innerHTML = `<div class="panel" style="grid-column:1/-1;text-align:center;color:var(--muted);padding:38px;">${adminOrders.length ? 'Aucune commande dans ce filtre.' : 'Aucune commande pour le moment. Les nouvelles commandes arrivent en direct ici.'}</div>`;
     return;
   }
-  grid.innerHTML = visible.map(o => {
+  const sliced = visible.slice(0, adminOrdersLimit);
+  grid.innerHTML = sliced.map(o => {
     const isUnpaidPending = o.status === 'PENDING_PAYMENT' || !['PAID', 'CASH_ON_DELIVERY'].includes(o.paymentStatus);
     const isWaitingAccept = !isUnpaidPending && o.status === 'AWAITING_ACCEPTANCE';
     const cls = o.status === 'DELIVERED' ? 'done'
@@ -2609,7 +2629,9 @@ function renderAdminOrders() {
           `}
         </div>
       </div>`;
-  }).join('');
+  }).join('') + (visible.length > adminOrdersLimit
+    ? `<div style="grid-column:1/-1;text-align:center;padding:10px 0;"><button type="button" class="btn btn-soft" onclick="adminOrdersLimit += 50; renderAdminOrders();">Afficher plus de commandes (${sliced.length} / ${visible.length})</button></div>`
+    : '');
 }
 
 function silenceOrderAlarm(orderId) {
@@ -2722,8 +2744,10 @@ function renderAdminUsers() {
 
   const roleLabels = { admin: 'Admin', driver: 'Livreur', client: 'Client' };
   const rolePills = { admin: 'pill-amber', driver: 'pill-open', client: 'pill-blue' };
+  const displayLimit = q ? 120 : adminUsersLimit;
+  const slicedUsers = filtered.slice(0, displayLimit);
 
-  box.innerHTML = filtered.map(u => {
+  box.innerHTML = slicedUsers.map(u => {
     const initial = (u.fullName || u.username || '?').trim().charAt(0).toUpperCase();
     const p = u.permissions || {};
     const chips = [];
@@ -2764,7 +2788,9 @@ function renderAdminUsers() {
           </div>
         </div>
       </div>`;
-  }).join('');
+  }).join('') + (filtered.length > displayLimit
+    ? `<div style="text-align:center;padding:14px 0;"><button type="button" class="btn btn-soft" onclick="adminUsersLimit += 60; renderAdminUsers();">Afficher plus d’utilisateurs (${slicedUsers.length} / ${filtered.length})</button></div>`
+    : '');
 }
 
 function openUserPermModal(userId) {
@@ -4099,7 +4125,8 @@ async function driverToggleCamera(mode) {
   }
 }
 
-// --- TEMPS RÉEL (SSE) ---
+// --- TEMPS RÉEL (SSE HAUTE CHARGE + PAUSE ONGLET ARRIÈRE-PLAN) ---
+let _publicSsePauseTimer = null;
 function connectPublicSSE() {
   if (publicSSE) publicSSE.close();
   publicSSE = new EventSource('/api/events?channels=public');
@@ -4112,33 +4139,57 @@ function connectPublicSSE() {
   });
 }
 
+document.addEventListener('visibilitychange', () => {
+  if (hasAdminAccess(user) || hasDriverAccess(user)) return;
+  if (document.hidden) {
+    if (_publicSsePauseTimer) clearTimeout(_publicSsePauseTimer);
+    _publicSsePauseTimer = setTimeout(() => {
+      if (document.hidden && publicSSE) { publicSSE.close(); publicSSE = null; }
+    }, 20000);
+  } else {
+    if (_publicSsePauseTimer) { clearTimeout(_publicSsePauseTimer); _publicSsePauseTimer = null; }
+    if (!publicSSE) connectPublicSSE();
+  }
+});
+
 function connectRoleSSE(roleChannel) {
   if (roleSSE) roleSSE.close();
   roleSSE = new EventSource(`/api/events?channels=${roleChannel}&token=${encodeURIComponent(token)}`);
   if (roleChannel === 'admin') {
     roleSSE.addEventListener('order_pending_payment', e => {
       const { order, notification, unreadNotifications: uc, users: updatedUsers } = JSON.parse(e.data);
-      adminOrders = [order, ...adminOrders.filter(o => o.id !== order.id)];
-      if (updatedUsers) { adminUsers = updatedUsers; renderAdminUsers(); }
+      adminOrders = [order, ...adminOrders.filter(o => o.id !== order.id)].slice(0, 250);
+      if (updatedUsers) { adminUsers = updatedUsers; scheduleAdminUsersRender(); }
       if (notification) {
-        adminNotifications = [notification, ...adminNotifications.filter(n => n.id !== notification.id)];
+        adminNotifications = [notification, ...adminNotifications.filter(n => n.id !== notification.id)].slice(0, 100);
         unreadNotifications = uc ?? (unreadNotifications + 1);
         renderAdminNotifications();
       }
-      renderAdminOrders();
+      scheduleAdminOrdersRender();
       showToast(`Virement RIB en attente (${order.orderNumber}) — non acceptée tant que l’argent n’est pas vérifié.`);
     });
     roleSSE.addEventListener('order_new', e => {
       const { order, stats, notification, unreadNotifications: uc, users: updatedUsers } = JSON.parse(e.data);
-      adminOrders = [order, ...adminOrders.filter(o => o.id !== order.id)];
+      adminOrders = [order, ...adminOrders.filter(o => o.id !== order.id)].slice(0, 250);
       if (stats) renderAdminStats(stats);
-      if (updatedUsers) { adminUsers = updatedUsers; renderAdminUsers(); }
+      if (updatedUsers) {
+        adminUsers = updatedUsers;
+        scheduleAdminUsersRender();
+      } else if (order?.userId) {
+        const u = adminUsers.find(x => x.id === order.userId);
+        if (u) {
+          u.ordersCount = (u.ordersCount || 0) + 1;
+          u.totalSpent = Number(((u.totalSpent || 0) + Number(order.total || 0)).toFixed(2));
+          u.lastOrderAt = order.createdAt;
+          scheduleAdminUsersRender();
+        }
+      }
       if (notification) {
-        adminNotifications = [notification, ...adminNotifications.filter(n => n.id !== notification.id)];
+        adminNotifications = [notification, ...adminNotifications.filter(n => n.id !== notification.id)].slice(0, 100);
         unreadNotifications = uc ?? (unreadNotifications + 1);
         renderAdminNotifications();
       }
-      renderAdminOrders();
+      scheduleAdminOrdersRender();
       triggerNewOrderAlert(order);
       showToast(order.status === 'AWAITING_ACCEPTANCE'
         ? `Nouvelle commande À ACCEPTER : ${order.orderNumber} (${euro(order.total)})`
@@ -4150,20 +4201,27 @@ function connectRoleSSE(roleChannel) {
     });
     roleSSE.addEventListener('user_registered', e => {
       const { user: newUser, users: updatedUsers, notification, unreadNotifications: uc } = JSON.parse(e.data);
-      if (updatedUsers) { adminUsers = updatedUsers; renderAdminUsers(); }
+      if (updatedUsers) {
+        adminUsers = updatedUsers;
+        scheduleAdminUsersRender();
+      } else if (newUser) {
+        adminUsers = [newUser, ...adminUsers.filter(u => u.id !== newUser.id)];
+        scheduleAdminUsersRender();
+      }
       if (notification) {
-        adminNotifications = [notification, ...adminNotifications.filter(n => n.id !== notification.id)];
+        adminNotifications = [notification, ...adminNotifications.filter(n => n.id !== notification.id)].slice(0, 100);
         unreadNotifications = uc ?? (unreadNotifications + 1);
         renderAdminNotifications();
       }
       showToast(`Nouveau client inscrit : ${newUser?.fullName || ''}`);
     });
-    roleSSE.addEventListener('users_updated', e => { adminUsers = JSON.parse(e.data).users || adminUsers; renderAdminUsers(); });
+    roleSSE.addEventListener('users_updated', e => { adminUsers = JSON.parse(e.data).users || adminUsers; scheduleAdminUsersRender(); });
     roleSSE.addEventListener('review_new', e => {
       const { reviews: allRev, review, notification, unreadNotifications: uc } = JSON.parse(e.data);
       if (allRev) reviews = allRev;
+      else if (review) reviews = [review, ...reviews.filter(r => r.id !== review.id)].slice(0, 200);
       if (notification) {
-        adminNotifications = [notification, ...adminNotifications.filter(n => n.id !== notification.id)];
+        adminNotifications = [notification, ...adminNotifications.filter(n => n.id !== notification.id)].slice(0, 100);
         unreadNotifications = uc ?? (unreadNotifications + 1);
         renderAdminNotifications();
       }
@@ -4176,12 +4234,12 @@ function connectRoleSSE(roleChannel) {
       const { order, stats } = JSON.parse(e.data);
       adminOrders = adminOrders.map(o => o.id === order.id ? order : o);
       if (stats) renderAdminStats(stats);
-      renderAdminOrders();
+      scheduleAdminOrdersRender();
     });
     roleSSE.addEventListener('orders_late_batch', e => {
       const { lateOrders } = JSON.parse(e.data);
       lateOrders.forEach(lo => { const t = adminOrders.find(o => o.id === lo.orderId); if (t) t.isLate = true; });
-      renderAdminOrders();
+      scheduleAdminOrdersRender();
       playLateSiren();
     });
     roleSSE.addEventListener('chat_message', e => {
@@ -4189,7 +4247,7 @@ function connectRoleSSE(roleChannel) {
       if (d.message?.sender !== 'restaurant') showToast(`Message ${d.orderNumber || ''} (${d.message.senderName}) : ${d.message.text}`);
     });
     roleSSE.addEventListener('store_updated', e => { adminStore = JSON.parse(e.data).store; renderAdminStoreBar(); });
-    roleSSE.addEventListener('fleet_updated', e => { adminFleet = JSON.parse(e.data).fleet; renderAdminFleet(); });
+    roleSSE.addEventListener('fleet_updated', e => { adminFleet = JSON.parse(e.data).fleet; scheduleAdminFleetRender(); });
   } else if (roleChannel === 'driver') {
     roleSSE.addEventListener('order_new', () => { playChime(); if (!activeDriverOrder) loadDriverOrders(); });
     roleSSE.addEventListener('order_updated', () => { if (!activeDriverOrder) loadDriverOrders(); });

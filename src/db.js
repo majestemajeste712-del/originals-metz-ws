@@ -7,19 +7,49 @@ const vault = require('./cryptoVault');
 
 let adapter = null;
 
-function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
-  const hash = crypto.scryptSync(String(password), salt, 64).toString('hex');
-  return `${salt}:${hash}`;
+// --- CACHE MÉMOIRE HAUTE CHARGE (invalidation immédiate à chaque écriture) ---
+const cache = {
+  store: null, storeAt: 0,
+  publicStore: null,
+  menuPublic: null, menuRated: null, menuMap: null,
+  pollsPublic: null,
+  todayStats: null, todayStatsAt: 0,
+  sessions: new Map(), // token -> { user, exp }
+  media: new Map()     // filename -> { mime_type, buffer }
+};
+
+function invalidateStoreCache() { cache.store = null; cache.storeAt = 0; cache.publicStore = null; }
+function invalidateMenuCache() { cache.menuPublic = null; cache.menuRated = null; cache.menuMap = null; }
+function invalidatePollsCache() { cache.pollsPublic = null; }
+function invalidateStatsCache() { cache.todayStats = null; cache.todayStatsAt = 0; }
+function invalidateSessionForUser(userId) {
+  if (!userId) return;
+  for (const [tk, entry] of cache.sessions.entries()) {
+    if (entry?.user?.id === userId) cache.sessions.delete(tk);
+  }
 }
 
-function verifyPassword(password, stored) {
+function scryptAsync(password, salt, keylen) {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(String(password), salt, keylen, (err, derived) => {
+      if (err) reject(err);
+      else resolve(derived);
+    });
+  });
+}
+
+async function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
+  const derived = await scryptAsync(password, salt, 64);
+  return `${salt}:${derived.toString('hex')}`;
+}
+
+async function verifyPassword(password, stored) {
   if (!stored || !stored.includes(':')) return false;
   const [salt, hash] = stored.split(':');
-  const test = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  const test = await scryptAsync(password, salt, 64);
   const a = Buffer.from(hash, 'hex');
-  const b = Buffer.from(test, 'hex');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  if (a.length !== test.length) return false;
+  return crypto.timingSafeEqual(a, test);
 }
 
 function normalizePhone(phone) {
@@ -271,6 +301,11 @@ async function init() {
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_admin_notif_created ON admin_notifications(is_read, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_loyalty_user ON loyalty_history(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone);
+    CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
+    CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_orders_driver ON orders(driver_id, status);
+    CREATE INDEX IF NOT EXISTS idx_poll_votes_poll ON poll_votes(poll_id, option_index);
   `);
 
   // Migrations douces V2 + RLS sur PostgreSQL/Supabase
@@ -366,12 +401,33 @@ async function init() {
       `, [
         `sys-${role}`, username, role, fullName, phone,
         '55 Avenue De Thionville, 57050 Metz', '', 49.1315, 6.1710,
-        hashPassword(password), new Date().toISOString()
+        await hashPassword(password), new Date().toISOString()
       ]);
     }
   };
   await ensureSystemAccount('ADMINSHOP', 'Kaderlefou', 'admin', 'Original’s — Gérant', '0699658594');
   await ensureSystemAccount('Livreur', 'Lefoukader', 'driver', 'Livreur Original’s', '0699658594');
+
+  // Initialise le compteur atomique séparé 'order_counter' (sans jamais toucher ni réécrire les réglages bancaires)
+  const existingCounter = await db.get('SELECT value FROM store_settings WHERE key = ?', ['order_counter']);
+  if (!existingCounter) {
+    let seedCounter = 100;
+    try {
+      const cfgNow = await getStore();
+      seedCounter = Math.max(seedCounter, parseInt(cfgNow.orderCounter, 10) || 100);
+    } catch {}
+    try {
+      const recentNums = await db.all('SELECT order_number FROM orders ORDER BY created_at DESC LIMIT 80');
+      for (const r of recentNums) {
+        const m = String(r.order_number || '').match(/(\d+)$/);
+        if (m) seedCounter = Math.max(seedCounter, parseInt(m[1], 10) || 0);
+      }
+    } catch {}
+    await db.run(
+      'INSERT INTO store_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING',
+      ['order_counter', String(seedCounter)]
+    );
+  }
 
   const menuCountRow = await db.get('SELECT COUNT(*) as c FROM menu_items');
   if (Number(menuCountRow?.c || 0) === 0) {
@@ -404,17 +460,28 @@ async function init() {
   return db;
 }
 
-// --- MEDIA PERSISTANTS EN BASE (jamais perdus sur Render Free) ---
+// --- MEDIA PERSISTANTS EN BASE + CACHE RAM LRU ---
 async function saveMediaAsset(filename, mimeType, base64Data) {
   await getDb().run(`
     INSERT INTO media_assets (filename, mime_type, data_b64, created_at)
     VALUES (?, ?, ?, ?)
     ON CONFLICT (filename) DO UPDATE SET mime_type = EXCLUDED.mime_type, data_b64 = EXCLUDED.data_b64
   `, [filename, mimeType, base64Data, new Date().toISOString()]);
+  cache.media.delete(filename);
 }
 
 async function getMediaAsset(filename) {
-  return getDb().get('SELECT filename, mime_type, data_b64 FROM media_assets WHERE filename = ?', [filename]);
+  const hit = cache.media.get(filename);
+  if (hit) return hit;
+  const row = await getDb().get('SELECT filename, mime_type, data_b64 FROM media_assets WHERE filename = ?', [filename]);
+  if (!row) return null;
+  const entry = { filename: row.filename, mime_type: row.mime_type, buffer: Buffer.from(row.data_b64, 'base64') };
+  if (cache.media.size >= 40) {
+    const firstKey = cache.media.keys().next().value;
+    if (firstKey) cache.media.delete(firstKey);
+  }
+  cache.media.set(filename, entry);
+  return entry;
 }
 
 // --- STORE CONFIG (DONNÉES BANCAIRES CHIFFRÉES AES-256-GCM AU REPOS) ---
@@ -434,6 +501,9 @@ function encryptStoreForPersistence(storeObj) {
 }
 
 async function getStore(runner = null) {
+  if (!runner && cache.store && (Date.now() - cache.storeAt) < 10000) {
+    return cache.store;
+  }
   const db = runner || getDb();
   const row = await db.get('SELECT value FROM store_settings WHERE key = ?', ['config']);
   const def = defaultStoreConfig();
@@ -456,6 +526,10 @@ async function getStore(runner = null) {
     merged.notifications.discordWebhook = vault.decryptSecret(merged.notifications.discordWebhook);
     merged.notifications.telegramBotToken = vault.decryptSecret(merged.notifications.telegramBotToken);
   }
+  if (!runner) {
+    cache.store = merged;
+    cache.storeAt = Date.now();
+  }
   return merged;
 }
 
@@ -465,9 +539,12 @@ function maskSecret(key) {
 }
 
 async function getPublicStore() {
+  if (cache.publicStore && cache.store && (Date.now() - cache.storeAt) < 10000) {
+    return cache.publicStore;
+  }
   const { sumupApiKey, stripeSecretKey, revolutSecretKey, revolutIban, bankIban, bankBic, notifications, ...pub } = await getStore();
   const hasBankRib = Boolean(bankIban && bankIban.trim().length >= 14);
-  return {
+  const result = {
     ...pub,
     allowBankTransfer: Boolean(pub.allowBankTransfer && hasBankRib),
     sumupConfigured: Boolean(sumupApiKey && sumupApiKey.length >= 12 && pub.sumupMerchantCode && pub.sumupMerchantCode.trim().length >= 4),
@@ -475,6 +552,8 @@ async function getPublicStore() {
     bankRibConfigured: hasBankRib,
     bankIbanMasked: vault.maskIban(bankIban)
   };
+  cache.publicStore = result;
+  return result;
 }
 
 async function getSafeAdminStore() {
@@ -599,6 +678,7 @@ async function updateStore(patch) {
     INSERT INTO store_settings (key, value) VALUES (?, ?)
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
   `, ['config', JSON.stringify(encryptStoreForPersistence(next))]);
+  invalidateStoreCache();
   return next;
 }
 
@@ -673,7 +753,7 @@ async function registerClient({ fullName, phone, address, addressDetails, lat, l
     id, cleanPhone, clip(fullName, 80), cleanPhone,
     clip(address, 200), clip(addressDetails, 120),
     lat != null ? Number(lat) : null, lng != null ? Number(lng) : null,
-    hashPassword(password), now
+    await hashPassword(password), now
   ]);
 
   const token = uuidv4() + '-' + crypto.randomBytes(12).toString('hex');
@@ -693,7 +773,7 @@ async function loginAccount({ identifier, password }) {
     row = await db.get("SELECT * FROM users WHERE role = 'client' AND phone = ? LIMIT 1", [cleanPhone]);
   }
 
-  if (!row || !verifyPassword(password, row.password_hash)) {
+  if (!row || !(await verifyPassword(password, row.password_hash))) {
     throw new Error('Identifiant ou mot de passe incorrect.');
   }
   const mapped = mapUser(row);
@@ -708,19 +788,33 @@ async function loginAccount({ identifier, password }) {
 
 async function getUserByToken(token) {
   if (!token) return null;
+  const cached = cache.sessions.get(token);
+  if (cached && cached.exp > Date.now()) return cached.user;
   const row = await getDb().get(`
     SELECT u.*, s.created_at as sess_created FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?
   `, [token]);
-  if (!row) return null;
+  if (!row) {
+    cache.sessions.delete(token);
+    return null;
+  }
   if (Date.now() - new Date(row.sess_created).getTime() > 7 * 24 * 60 * 60 * 1000) {
     await logoutToken(token);
     return null;
   }
-  return mapUser(row);
+  const mapped = mapUser(row);
+  if (cache.sessions.size >= 2000) {
+    const firstKey = cache.sessions.keys().next().value;
+    if (firstKey) cache.sessions.delete(firstKey);
+  }
+  cache.sessions.set(token, { user: mapped, exp: Date.now() + 15000 });
+  return mapped;
 }
 
 async function logoutToken(token) {
-  if (token) await getDb().run('DELETE FROM sessions WHERE token = ?', [token]);
+  if (token) {
+    cache.sessions.delete(token);
+    await getDb().run('DELETE FROM sessions WHERE token = ?', [token]);
+  }
 }
 
 async function updateUserProfile(userId, patch) {
@@ -738,6 +832,7 @@ async function updateUserProfile(userId, patch) {
     patch.lng !== undefined ? (patch.lng === null ? null : Number(patch.lng)) : row.lng,
     userId
   ]);
+  invalidateSessionForUser(userId);
   return mapUser(await db.get('SELECT * FROM users WHERE id = ?', [userId]));
 }
 
@@ -771,6 +866,7 @@ async function deleteUserAccount(userId) {
   }
   await db.run('DELETE FROM sessions WHERE user_id = ?', [userId]);
   await db.run('DELETE FROM users WHERE id = ?', [userId]);
+  invalidateSessionForUser(userId);
   return true;
 }
 
@@ -792,13 +888,24 @@ async function updateUserPermissions(userId, { role, permissions }) {
   if (nextPerms.isBlocked) {
     await db.run('DELETE FROM sessions WHERE user_id = ?', [userId]);
   }
+  invalidateSessionForUser(userId);
   return mapUser(await db.get('SELECT * FROM users WHERE id = ?', [userId]));
 }
 
-// --- MENU ---
+// --- MENU (CACHÉ EN RAM, INVALIDATION IMMÉDIATE SUR MODIFICATION) ---
+async function getMenuMap() {
+  if (cache.menuMap) return cache.menuMap;
+  const items = await getDb().all('SELECT * FROM menu_items ORDER BY sort_order ASC, name ASC');
+  cache.menuMap = new Map(items.map(r => [r.id, r]));
+  return cache.menuMap;
+}
+
 async function getMenuWithRatings(includeRatings = false) {
+  if (!includeRatings && cache.menuPublic) return cache.menuPublic;
+  if (includeRatings && cache.menuRated) return cache.menuRated;
   const db = getDb();
   const items = await db.all('SELECT * FROM menu_items ORDER BY sort_order ASC, name ASC');
+  cache.menuMap = new Map(items.map(r => [r.id, r]));
   let statsMap = new Map();
   if (includeRatings) {
     const statsRows = await db.all(`
@@ -807,7 +914,7 @@ async function getMenuWithRatings(includeRatings = false) {
     `);
     statsMap = new Map(statsRows.map(r => [r.menu_item_id, { count: Number(r.count), avg: Number(Number(r.avg_rating).toFixed(1)) }]));
   }
-  return items.map(r => {
+  const mapped = items.map(r => {
     const st = statsMap.get(r.id) || { count: 0, avg: 0 };
     return {
       id: r.id, category: r.category, name: r.name, price: Number(r.price),
@@ -816,11 +923,15 @@ async function getMenuWithRatings(includeRatings = false) {
       ratingAvg: st.avg, ratingCount: st.count
     };
   });
+  if (includeRatings) cache.menuRated = mapped;
+  else cache.menuPublic = mapped;
+  return mapped;
 }
 
 async function toggleMenuItemAvailability(itemId, available) {
   const res = await getDb().run('UPDATE menu_items SET available = ? WHERE id = ?', [available ? 1 : 0, itemId]);
   if (!res.changes) return null;
+  invalidateMenuCache();
   const menu = await getMenuWithRatings(true);
   return menu.find(m => m.id === itemId) || null;
 }
@@ -843,6 +954,7 @@ async function upsertMenuItem(data) {
     Math.max(0, Number(data.price) || 0), clip(data.desc || '', 300), safeImg(data.img),
     data.popular ? 1 : 0, data.customizable !== false ? 1 : 0, Number(maxRow?.m || 0) + 1
   ]);
+  invalidateMenuCache();
   const menu = await getMenuWithRatings(true);
   return menu.find(m => m.id === id);
 }
@@ -871,12 +983,14 @@ async function updateMenuItem(itemId, data) {
     data.available !== undefined ? (data.available ? 1 : 0) : cur.available,
     itemId
   ]);
+  invalidateMenuCache();
   const menu = await getMenuWithRatings(true);
   return menu.find(m => m.id === itemId);
 }
 
 async function deleteMenuItem(itemId) {
   const res = await getDb().run('DELETE FROM menu_items WHERE id = ?', [itemId]);
+  invalidateMenuCache();
   return res.changes > 0;
 }
 
@@ -908,6 +1022,7 @@ async function getReviews(menuItemId = null) {
 
 async function deleteReview(reviewId) {
   const res = await getDb().run('DELETE FROM reviews WHERE id = ?', [reviewId]);
+  cache.menuRated = null;
   return res.changes > 0;
 }
 
@@ -920,6 +1035,7 @@ async function addReview({ menuItemId, user, rating, comment }) {
     ? await db.get('SELECT id FROM reviews WHERE user_id = ? AND menu_item_id = ?', [user.id, menuItemId])
     : await db.get('SELECT id FROM reviews WHERE user_id = ? AND menu_item_id IS NULL', [user.id]);
   const now = new Date().toISOString();
+  cache.menuRated = null;
   if (prev) {
     await db.run('UPDATE reviews SET rating = ?, comment = ?, created_at = ? WHERE id = ?', [r, txt, now, prev.id]);
     return { id: prev.id, menuItemId: menuItemId || null, userId: user.id, authorName: user.fullName, rating: r, comment: txt, createdAt: now };
@@ -934,30 +1050,41 @@ async function addReview({ menuItemId, user, rating, comment }) {
 
 async function getPolls(userId = null, includeInactive = false) {
   const db = getDb();
-  const polls = includeInactive
-    ? await db.all('SELECT * FROM polls ORDER BY created_at DESC')
-    : await db.all('SELECT * FROM polls WHERE active = 1 ORDER BY created_at DESC');
-  const results = [];
-  for (const p of polls) {
-    const options = JSON.parse(p.options_json || '[]');
-    const votes = await db.all('SELECT option_index, COUNT(*) as c FROM poll_votes WHERE poll_id = ? GROUP BY option_index', [p.id]);
-    const counts = options.map((_, i) => Number(votes.find(v => Number(v.option_index) === i)?.c || 0));
-    const totalVotes = counts.reduce((a, b) => a + b, 0);
-    let userVote = null;
-    if (userId) {
-      const uv = await db.get('SELECT option_index FROM poll_votes WHERE poll_id = ? AND user_id = ?', [p.id, userId]);
-      if (uv !== undefined) userVote = Number(uv.option_index);
+  let baseList = (!includeInactive && cache.pollsPublic) ? cache.pollsPublic : null;
+  if (!baseList) {
+    const [polls, allVotes] = await Promise.all([
+      includeInactive
+        ? db.all('SELECT * FROM polls ORDER BY created_at DESC')
+        : db.all('SELECT * FROM polls WHERE active = 1 ORDER BY created_at DESC'),
+      db.all('SELECT poll_id, option_index, COUNT(*) as c FROM poll_votes GROUP BY poll_id, option_index')
+    ]);
+    const voteMap = new Map();
+    for (const v of allVotes) {
+      let m = voteMap.get(v.poll_id);
+      if (!m) { m = new Map(); voteMap.set(v.poll_id, m); }
+      m.set(Number(v.option_index), Number(v.c || 0));
     }
-    results.push({
-      id: p.id, question: p.question,
-      options: options.map((label, idx) => ({
-        index: idx, label, votes: counts[idx],
-        percent: totalVotes > 0 ? Math.round((counts[idx] / totalVotes) * 100) : 0
-      })),
-      totalVotes, userVote, active: Boolean(p.active), createdAt: p.created_at
+    baseList = polls.map(p => {
+      const options = JSON.parse(p.options_json || '[]');
+      const pm = voteMap.get(p.id);
+      const counts = options.map((_, i) => pm?.get(i) || 0);
+      const totalVotes = counts.reduce((a, b) => a + b, 0);
+      return {
+        id: p.id, question: p.question,
+        options: options.map((label, idx) => ({
+          index: idx, label, votes: counts[idx],
+          percent: totalVotes > 0 ? Math.round((counts[idx] / totalVotes) * 100) : 0
+        })),
+        totalVotes, userVote: null, active: Boolean(p.active), createdAt: p.created_at
+      };
     });
+    if (!includeInactive) cache.pollsPublic = baseList;
   }
-  return results;
+
+  if (!userId || !baseList.length) return baseList;
+  const userVotes = await db.all('SELECT poll_id, option_index FROM poll_votes WHERE user_id = ?', [userId]);
+  const uvMap = new Map(userVotes.map(u => [u.poll_id, Number(u.option_index)]));
+  return baseList.map(p => ({ ...p, userVote: uvMap.has(p.id) ? uvMap.get(p.id) : null }));
 }
 
 async function votePoll({ pollId, userId, optionIndex }) {
@@ -971,6 +1098,7 @@ async function votePoll({ pollId, userId, optionIndex }) {
     INSERT INTO poll_votes (id, poll_id, user_id, option_index, created_at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(poll_id, user_id) DO UPDATE SET option_index = EXCLUDED.option_index, created_at = EXCLUDED.created_at
   `, ['vt-' + uuidv4().slice(0, 8), pollId, userId, idx, new Date().toISOString()]);
+  invalidatePollsCache();
   const all = await getPolls(userId, false);
   return all.find(p => p.id === pollId);
 }
@@ -983,6 +1111,7 @@ async function createPoll({ question, options }) {
   await getDb().run('INSERT INTO polls (id, question, options_json, active, created_at) VALUES (?, ?, ?, 1, ?)', [
     id, q, JSON.stringify(opts), new Date().toISOString()
   ]);
+  invalidatePollsCache();
   const all = await getPolls(null, true);
   return all.find(p => p.id === id);
 }
@@ -991,6 +1120,7 @@ async function deletePoll(pollId) {
   const db = getDb();
   await db.run('DELETE FROM poll_votes WHERE poll_id = ?', [pollId]);
   await db.run('DELETE FROM polls WHERE id = ?', [pollId]);
+  invalidatePollsCache();
 }
 
 // --- NOTIFICATIONS PERSISTANTES ADMIN ---
@@ -1129,16 +1259,17 @@ async function adjustUserLoyaltyPoints(userId, delta, reason = 'Ajustement admin
     INSERT INTO loyalty_history (id, user_id, order_id, delta, reason, created_at)
     VALUES (?, ?, ?, ?, ?, ?)
   `, ['loy-' + uuidv4().slice(0, 8), userId, orderId, d, clip(reason, 120), new Date().toISOString()]);
+  invalidateSessionForUser(userId);
   return nextPts;
 }
 
-// --- DEVIS PANIER TEMPS RÉEL (100 % SERVEUR ANTI-CHEAT) ---
+// --- DEVIS PANIER TEMPS RÉEL (100 % SERVEUR ANTI-CHEAT, LECTURE MENU DEPUIS CACHE RAM) ---
 async function quoteOrder({ user, items, fulfillmentType = 'delivery', promoCode = '', loyaltyRewardId = '', lat = null, lng = null }) {
   const db = getDb();
-  const store = await getStore();
+  const [store, menuMap] = await Promise.all([getStore(), getMenuMap()]);
   const resolvedItems = [];
   for (const reqItem of (Array.isArray(items) ? items : []).slice(0, 40)) {
-    const m = await db.get('SELECT * FROM menu_items WHERE id = ?', [reqItem.id]);
+    const m = menuMap.get(reqItem.id);
     if (!m || !m.available) continue;
     const qty = Math.max(1, Math.min(30, parseInt(reqItem.qty, 10) || 1));
     const opt = v2Catalog.resolveItemOptions(m, reqItem);
@@ -1308,12 +1439,21 @@ async function createOrder({
     const productAfterDiscount = Math.max(0, subtotal - (promo.freeDelivery ? 0 : promoDiscount) - (appliedRewardId === 'rew_free_del' ? 0 : loyaltyDiscount));
     const total = Number((productAfterDiscount + deliveryFee).toFixed(2));
 
-    const nextCounter = (store.orderCounter || 100) + 1;
-    store.orderCounter = nextCounter;
-    await tx.run(`
-      INSERT INTO store_settings (key, value) VALUES (?, ?)
-      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
-    `, ['config', JSON.stringify(encryptStoreForPersistence(store))]);
+    // Compteur atomique dédié (ne touche JAMAIS ni ne verrouille la ligne 'config' des comptes bancaires !)
+    let nextCounter;
+    if (tx.mode === 'postgres') {
+      const cRow = await tx.get(`
+        INSERT INTO store_settings (key, value) VALUES ('order_counter', '101')
+        ON CONFLICT (key) DO UPDATE SET value = (CAST(store_settings.value AS INTEGER) + 1)::TEXT
+        RETURNING CAST(value AS INTEGER) AS next_val
+      `);
+      nextCounter = Number(cRow?.next_val || 101);
+    } else {
+      await tx.run("INSERT OR IGNORE INTO store_settings (key, value) VALUES ('order_counter', '100')");
+      await tx.run("UPDATE store_settings SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'order_counter'");
+      const cRow = await tx.get("SELECT CAST(value AS INTEGER) AS next_val FROM store_settings WHERE key = 'order_counter'");
+      nextCounter = Number(cRow?.next_val || 101);
+    }
     const orderNumber = `WS-${String(nextCounter).padStart(4, '0')}`;
 
     const now = Date.now();
@@ -1375,6 +1515,7 @@ async function createOrder({
     return newId;
   });
 
+  invalidateStatsCache();
   return getOrderById(id);
 }
 
@@ -1386,6 +1527,7 @@ async function markOrderPaidAtomic(orderId, targetStatus) {
     WHERE id = ? AND payment_status != 'PAID'
   `, [targetStatus, acceptedAt, orderId]);
   if (res.changes === 0) return null;
+  invalidateStatsCache();
   const ord = await getOrderById(orderId);
   const store = await getStore();
   if (ord && ord.promoCode) {
@@ -1410,6 +1552,7 @@ async function acceptOrderAtomic(orderId, targetStatus, dueAtIso) {
     UPDATE orders SET status = ?, accepted_at = ?, due_at = ?, is_late = 0
     WHERE id = ? AND status = 'AWAITING_ACCEPTANCE' AND payment_status IN ('PAID', 'CASH_ON_DELIVERY')
   `, [targetStatus, nowIso, dueAtIso, orderId]);
+  if (res.changes > 0) invalidateStatsCache();
   return res.changes > 0 ? getOrderById(orderId) : null;
 }
 
@@ -1421,6 +1564,7 @@ async function rejectOrderAtomic(orderId) {
     WHERE id = ? AND status IN ('AWAITING_ACCEPTANCE', 'PENDING_PAYMENT')
   `, [orderId]);
   if (res.changes === 0) return null;
+  invalidateStatsCache();
   // Rembourse les points dépensés et retire les points gagnés si la commande était confirmée puis refusée
   if (['PAID', 'CASH_ON_DELIVERY'].includes(ord.paymentStatus)) {
     if (ord.loyaltyPointsSpent > 0) {
@@ -1458,6 +1602,7 @@ async function updateOrderFields(id, patch) {
   if (!sets.length) return getOrderById(id);
   vals.push(id);
   await getDb().run(`UPDATE orders SET ${sets.join(', ')} WHERE id = ?`, vals);
+  if (patch.status !== undefined || patch.isLate !== undefined) invalidateStatsCache();
   return getOrderById(id);
 }
 
@@ -1491,12 +1636,16 @@ async function createDriverAccount({ fullName, username, phone, password }) {
   await db.run(`
     INSERT INTO users (id, username, role, full_name, phone, address, address_details, lat, lng, password_hash, driver_online, created_at)
     VALUES (?, ?, 'driver', ?, ?, 'Original’s Metz', '', 49.1315, 6.1710, ?, 0, ?)
-  `, [id, cleanUser, clip(fullName, 80), cleanPhone, hashPassword(password), now]);
+  `, [id, cleanUser, clip(fullName, 80), cleanPhone, await hashPassword(password), now]);
   return mapUser(await db.get('SELECT * FROM users WHERE id = ?', [id]));
 }
 
 async function getDriversFleet() {
-  const rows = await getDb().all('SELECT * FROM users ORDER BY created_at ASC');
+  const rows = await getDb().all(`
+    SELECT * FROM users
+    WHERE role = 'driver' OR (role != 'admin' AND permissions_json IS NOT NULL AND permissions_json LIKE '%"canDeliver":true%')
+    ORDER BY created_at ASC
+  `);
   return rows
     .map(mapUser)
     .filter(u => u && !u.permissions?.isBlocked && (u.role === 'driver' || (u.permissions?.canDeliver && u.role !== 'admin')));
@@ -1517,6 +1666,7 @@ async function updateDriverPresence(userId, { lat, lng, online = true }) {
   } else {
     await getDb().run('UPDATE users SET driver_online = ? WHERE id = ?', [online ? 1 : 0, userId]);
   }
+  invalidateSessionForUser(userId);
   return getUserById(userId);
 }
 
@@ -1581,6 +1731,7 @@ function resolveActiveServiceStart(store) {
 async function startNewServiceShift() {
   const nowIso = new Date().toISOString();
   await updateStore({ serviceStartedAt: nowIso });
+  invalidateStatsCache();
   return { serviceStartedAt: nowIso };
 }
 
@@ -1624,6 +1775,9 @@ async function getOrdersInWindow(period = 30, includeCancelled = false) {
 }
 
 async function getTodayStats() {
+  if (cache.todayStats && (Date.now() - cache.todayStatsAt) < 3000) {
+    return cache.todayStats;
+  }
   const { orders: allShift, serviceStartedAt } = await getOrdersInWindow('service', true);
   const valid = allShift.filter(o => o.status !== 'CANCELLED');
   const cancelledCount = allShift.length - valid.length;
@@ -1661,7 +1815,7 @@ async function getTodayStats() {
 
   const count = valid.length;
   const totalWithCancelled = allShift.length;
-  return {
+  const res = {
     todayCount: count,
     todayRevenue: Number(withDelivery.toFixed(2)),
     avgBasket: count > 0 ? Number((withDelivery / count).toFixed(2)) : 0,
@@ -1688,6 +1842,9 @@ async function getTodayStats() {
     servicePickupCount: pickupCount,
     serviceUberSaved30: Number((withoutDelivery * 0.30).toFixed(2))
   };
+  cache.todayStats = res;
+  cache.todayStatsAt = Date.now();
+  return res;
 }
 
 // --- STATISTIQUES AVANCÉES, CAISSE UBER EATS MANAGER & EXPORT COMPTABILITÉ V2 ---
