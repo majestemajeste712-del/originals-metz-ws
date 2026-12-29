@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=32" />
+  <link rel="stylesheet" href="/styles.css?v=33" />
 </head>
 <body>
   <div id="toast" class="toast"></div>
@@ -387,6 +387,13 @@
               </span>
               <span id="admFleetBadge" class="tab-count">0</span>
             </button>
+            <button id="tabBtnInventory" class="tab-btn" onclick="switchAdminTab('inventory',this)">
+              <span class="tab-btn-left">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+                Stocks &amp; Marges
+              </span>
+              <span id="admInvBadge" class="tab-count">0</span>
+            </button>
             <button id="tabBtnAnalytics" class="tab-btn" onclick="switchAdminTab('analytics',this)">
               <span class="tab-btn-left">
                 <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
@@ -458,6 +465,35 @@
             <div class="panel"><h3><span>Pilotage du service</span></h3><div id="dashInsights"></div></div>
           </div>
         </div>
+        <div id="admTab-inventory" style="display:none;">
+          <div class="inv-head-bar">
+            <div>
+              <h2 style="font-size:20px;font-weight:800;letter-spacing:-0.025em;">Gestion Stocks, Achats &amp; Marges</h2>
+              <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">Achats fournisseurs, DLC, coût réel des plats, pertes anormales et commandes automatiques.</div>
+            </div>
+            <div class="period-pills" id="invPeriodPills">
+              <button type="button" class="period-pill" data-p="service" onclick="setInvPeriod('service')">Ce service</button>
+              <button type="button" class="period-pill" data-p="7" onclick="setInvPeriod('7')">7 jours</button>
+              <button type="button" class="period-pill active" data-p="30" onclick="setInvPeriod('30')">30 jours</button>
+              <button type="button" class="period-pill" data-p="0" onclick="setInvPeriod('0')">Tout</button>
+            </div>
+          </div>
+
+          <div class="inv-subtabs" id="invSubTabs">
+            <button type="button" class="inv-subtab active" data-st="overview" onclick="switchInvSubTab('overview')">Synthèse &amp; Alertes</button>
+            <button type="button" class="inv-subtab" data-st="purchases" onclick="switchInvSubTab('purchases')">Achats</button>
+            <button type="button" class="inv-subtab" data-st="stocks" onclick="switchInvSubTab('stocks')">Stocks &amp; DLC</button>
+            <button type="button" class="inv-subtab" data-st="recipes" onclick="switchInvSubTab('recipes')">Coût réel &amp; Plats</button>
+            <button type="button" class="inv-subtab" data-st="losses" onclick="switchInvSubTab('losses')">Pertes &amp; Écarts</button>
+          </div>
+
+          <div id="invPane-overview"></div>
+          <div id="invPane-purchases" style="display:none;"></div>
+          <div id="invPane-stocks" style="display:none;"></div>
+          <div id="invPane-recipes" style="display:none;"></div>
+          <div id="invPane-losses" style="display:none;"></div>
+        </div>
+
         <div id="admTab-orders" style="display:none;">
           <div class="orders-filter-row">
             <div class="orders-filter-pills" id="admOrdersFilters">
@@ -1426,7 +1462,8 @@
   </div>
 
   <script src="/app.js?v=31"></script>
-  <script src="/ws-extras.js?v=32"></script>
+  <script src="/ws-extras.js?v=33"></script>
   <script src="/aiStudio.js?v=32"></script>
+  <script src="/ws-inventory.js?v=33"></script>
 </body>
 </html>

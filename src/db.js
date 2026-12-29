@@ -296,6 +296,61 @@ async function init() {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS inventory_items (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      category TEXT DEFAULT 'Ingrédients',
+      unit TEXT NOT NULL DEFAULT 'kg',
+      stock_qty DOUBLE PRECISION DEFAULT 0,
+      min_stock DOUBLE PRECISION DEFAULT 2,
+      target_stock DOUBLE PRECISION DEFAULT 10,
+      unit_cost DOUBLE PRECISION DEFAULT 0,
+      supplier TEXT,
+      next_expiry TEXT,
+      updated_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS inventory_purchases (
+      id TEXT PRIMARY KEY,
+      item_id TEXT NOT NULL,
+      item_name TEXT NOT NULL,
+      supplier TEXT,
+      qty DOUBLE PRECISION NOT NULL,
+      unit TEXT NOT NULL,
+      total_cost DOUBLE PRECISION NOT NULL,
+      unit_cost DOUBLE PRECISION NOT NULL,
+      expiry_date TEXT,
+      notes TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS menu_recipes (
+      id TEXT PRIMARY KEY,
+      menu_item_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      qty_per_dish DOUBLE PRECISION NOT NULL,
+      UNIQUE(menu_item_id, item_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS inventory_losses (
+      id TEXT PRIMARY KEY,
+      item_id TEXT NOT NULL,
+      item_name TEXT NOT NULL,
+      qty DOUBLE PRECISION NOT NULL,
+      unit TEXT NOT NULL,
+      unit_cost DOUBLE PRECISION NOT NULL,
+      loss_value DOUBLE PRECISION NOT NULL,
+      reason TEXT NOT NULL,
+      kind TEXT DEFAULT 'declared',
+      notes TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_inv_purchases_created ON inventory_purchases(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_inv_losses_created ON inventory_losses(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_menu_recipes_dish ON menu_recipes(menu_item_id);
+
     CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(payment_status, status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, payment_status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_orders_stripe ON orders(stripe_session_id);
@@ -339,7 +394,8 @@ async function init() {
     await db.exec("ALTER TABLE orders ADD COLUMN IF NOT EXISTS refund_status TEXT DEFAULT 'NONE';");
     const tables = [
       'store_settings', 'users', 'sessions', 'menu_items', 'orders', 'order_messages',
-      'reviews', 'polls', 'poll_votes', 'admin_notifications', 'media_assets', 'promo_codes', 'loyalty_history'
+      'reviews', 'polls', 'poll_votes', 'admin_notifications', 'media_assets', 'promo_codes', 'loyalty_history',
+      'inventory_items', 'inventory_purchases', 'menu_recipes', 'inventory_losses'
     ];
     for (const t of tables) {
       await db.exec(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY;`).catch(() => {});
