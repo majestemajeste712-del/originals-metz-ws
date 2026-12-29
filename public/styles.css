@@ -807,3 +807,59 @@ input:focus, textarea:focus, select:focus { border-color: var(--ink); box-shadow
 .food-card { border-radius: 18px; }
 .fab-add { width: 38px; height: 38px; font-size: 21px; }
 .fulfill-bar { margin-top: 12px; }
+
+
+/* ========== V2.3 : 3 APPS DISTINCTES (WS / WS MANAGER / WS DRIVER) & ANNULATION ========== */
+.app-gate {
+  min-height: calc(100vh - 64px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+}
+.app-gate-card {
+  width: 100%;
+  max-width: 420px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  padding: 28px 24px;
+  box-shadow: var(--shadow-lg);
+}
+.app-gate-badge { display: flex; align-items: center; gap: 10px; }
+
+.cancel-box {
+  border-radius: 12px;
+  padding: 11px 13px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.cancel-box.pending { background: var(--amber-soft); border: 1px solid rgba(180,83,9,0.28); color: var(--amber); }
+.cancel-box.approved { background: var(--brand-soft); border: 1px solid rgba(6,193,103,0.3); color: var(--brand-dark); }
+.cancel-box.rejected { background: var(--danger-soft); border: 1px solid rgba(220,38,38,0.25); color: var(--danger); }
+
+.cancel-alert-card {
+  background: var(--danger-soft);
+  border: 1.5px solid var(--danger);
+  border-radius: 16px;
+  padding: 14px 16px;
+  margin-bottom: 10px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* WS Driver cockpit accent */
+body[data-ws-app="driver"] #drvFleetGpsBtn {
+  padding: 11px 20px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 800;
+}
+body[data-ws-app="driver"] #drvScanMainBtn {
+  padding: 12px 20px;
+  border-radius: 13px;
+  font-weight: 800;
+}

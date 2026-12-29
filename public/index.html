@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=30" />
+  <link rel="stylesheet" href="/styles.css?v=32" />
 </head>
 <body>
   <div id="toast" class="toast"></div>
@@ -75,6 +75,26 @@
   <div id="lateAlert" class="late-alert">
     <span id="lateAlertText">Commande en retard</span>
     <button class="btn btn-soft btn-sm" onclick="muteLateAlarm()">Couper 2 min</button>
+  </div>
+
+  <!-- Écran de connexion dédié pour WS Manager (/manager) et WS Driver (/driver) -->
+  <div id="appGateScreen" class="app-gate" style="display:none;">
+    <div class="app-gate-card">
+      <div class="app-gate-badge"><span class="ws-logo" style="font-size:16px;padding:7px 13px;">WS</span><span id="gateAppTag" class="v2-tag" style="font-size:11px;padding:3px 9px;">MANAGER</span></div>
+      <h2 id="gateTitle" style="font-size:24px;font-weight:800;letter-spacing:-0.03em;margin-top:14px;">WS Manager</h2>
+      <p id="gateSub" style="font-size:13.5px;color:var(--muted);margin:6px 0 18px;line-height:1.5;">Connectez-vous avec votre compte restaurateur pour gérer votre restaurant, vos commandes, votre marketing et vos livreurs.</p>
+      <label style="margin-top:0;">Identifiant</label>
+      <input id="gateIdent" type="text" placeholder="Ex : ADMINSHOP" autocomplete="username" />
+      <label>Mot de passe</label>
+      <input id="gatePass" type="password" placeholder="••••••••" autocomplete="current-password" onkeydown="if(event.key==='Enter') doGateLogin()" />
+      <div id="gateErr" style="color:var(--danger);font-size:12.5px;font-weight:600;margin-top:8px;"></div>
+      <button id="gateSubmitBtn" class="btn btn-brand" style="width:100%;padding:13px;font-size:14.5px;margin-top:14px;" onclick="doGateLogin()">Se connecter</button>
+      <div style="display:flex;justify-content:center;gap:14px;margin-top:16px;font-size:12px;">
+        <a href="/" style="color:var(--muted);text-decoration:none;">WS Commande</a>
+        <a href="/manager" style="color:var(--muted);text-decoration:none;">WS Manager</a>
+        <a href="/driver" style="color:var(--muted);text-decoration:none;">WS Driver</a>
+      </div>
+    </div>
   </div>
 
   <!-- Barre supérieure -->
@@ -261,6 +281,7 @@
             <div style="display:flex;justify-content:space-between;font-size:17px;font-weight:800;margin-top:8px;color:var(--brand-dark);"><span id="trTotalLabel">Total</span><span id="trTotal"></span></div>
             <div id="trPtsEarned" style="font-size:12px;color:var(--brand-dark);font-weight:600;margin-top:6px;"></div>
           </div>
+          <div id="trCancelBox" style="margin-top:12px;"></div>
           <div class="receipt-qr-footer">
             <img id="trClientQr" src="" alt="QR Code du ticket" />
             <div style="font-size:12px;color:var(--muted);margin-top:8px;">QR code du ticket — à présenter lors de la remise.</div>
@@ -343,12 +364,12 @@
     <div class="admin-workspace">
       <aside class="admin-sidebar" aria-label="Menu gestion administrateur">
         <div class="admin-nav-group">
-          <div class="admin-nav-group-label">Exploitation</div>
+          <div class="admin-nav-group-label">Exploitation • WS Manager</div>
           <div class="admin-nav-items">
             <button id="tabBtnDashboard" class="tab-btn active" onclick="switchAdminTab('dashboard',this)">
               <span class="tab-btn-left">
                 <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>
-                Tableau de bord
+                Accueil QG
               </span>
               <span id="admDashBadge" class="tab-count">0</span>
             </button>
@@ -362,32 +383,32 @@
             <button id="tabBtnFleet" class="tab-btn" onclick="switchAdminTab('fleet',this)">
               <span class="tab-btn-left">
                 <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="10" r="3"/><path d="M12 21.7C17.3 17 20 13 20 10a8 8 0 1 0-16 0c0 3 2.7 7 8 11.7z"/></svg>
-                Flotte &amp; GPS
+                Livreurs &amp; GPS
               </span>
               <span id="admFleetBadge" class="tab-count">0</span>
             </button>
             <button id="tabBtnAnalytics" class="tab-btn" onclick="switchAdminTab('analytics',this)">
               <span class="tab-btn-left">
                 <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-                Caisse &amp; Compta
+                Finances &amp; Ticket Z
               </span>
             </button>
           </div>
         </div>
 
         <div class="admin-nav-group">
-          <div class="admin-nav-group-label">Boutique</div>
+          <div class="admin-nav-group-label">Menu &amp; Marketing</div>
           <div class="admin-nav-items">
             <button id="tabBtnMenu" class="tab-btn" onclick="switchAdminTab('menu',this)">
               <span class="tab-btn-left">
                 <svg class="ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
-                Menu &amp; Photos
+                Menu &amp; Bannière
               </span>
             </button>
             <button id="tabBtnPromos" class="tab-btn" onclick="switchAdminTab('promos',this)">
               <span class="tab-btn-left">
                 <svg class="ico" viewBox="0 0 24 24"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
-                Codes Promo
+                Marketing &amp; Promos
               </span>
               <span id="admPromoBadge" class="tab-count">0</span>
             </button>
@@ -402,26 +423,26 @@
         </div>
 
         <div class="admin-nav-group">
-          <div class="admin-nav-group-label">Système</div>
+          <div class="admin-nav-group-label">Restaurant &amp; Paramètres</div>
           <div class="admin-nav-items">
             <button id="tabBtnUsers" class="tab-btn" onclick="switchAdminTab('users',this)">
               <span class="tab-btn-left">
                 <svg class="ico" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                Clients &amp; Accès
+                Clients &amp; Équipe
               </span>
               <span id="admUsersBadge" class="tab-count">0</span>
             </button>
             <button id="tabBtnSecurity" class="tab-btn" onclick="switchAdminTab('security',this)">
               <span class="tab-btn-left">
                 <svg class="ico" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                Anti-Cheat
+                Sécurité
               </span>
               <span id="admSecBadge" class="tab-count">0</span>
             </button>
             <button id="tabBtnSettings" class="tab-btn" onclick="switchAdminTab('settings',this)">
               <span class="tab-btn-left">
                 <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-                Réglages &amp; Banque
+                Restaurant &amp; Banque
               </span>
             </button>
           </div>
@@ -430,6 +451,7 @@
 
       <div class="admin-main">
         <div id="admTab-dashboard">
+          <div id="dashCancelAlerts" style="display:none;margin-bottom:14px;"></div>
           <div id="dashLive" class="dash-grid"></div>
           <div class="dash-bottom">
             <div class="panel"><h3><span>Livreurs en direct</span><button type="button" class="btn btn-soft btn-sm" onclick="switchAdminTab('fleet')">Flotte & GPS</button></h3><div id="dashFleet"></div></div>
@@ -1389,8 +1411,22 @@
     </div>
   </div>
 
+  <!-- Modal Demande d'annulation & remboursement (1 seule demande par commande) -->
+  <div id="cancelReqModal" class="overlay">
+    <div class="modal">
+      <div class="modal-head"><h3>Demander l’annulation</h3><button class="close-x" onclick="closeModal('cancelReqModal')">&times;</button></div>
+      <div style="background:var(--amber-soft);border:1px solid rgba(180,83,9,0.28);color:var(--amber);border-radius:11px;padding:10px 12px;font-size:12.5px;line-height:1.5;margin-bottom:12px;">
+        <strong>Attention :</strong> vous avez droit à <strong>une seule demande d’annulation</strong> pour cette commande. Le remboursement est déclenché uniquement si le restaurant valide votre demande.
+      </div>
+      <label>Motif de votre demande</label>
+      <textarea id="cancelReqReason" rows="3" placeholder="Ex : Erreur d’adresse, changement d’avis, délai trop long..."></textarea>
+      <div id="cancelReqErr" style="color:var(--danger);font-size:12px;font-weight:600;margin-top:6px;"></div>
+      <button id="cancelReqSubmitBtn" class="btn btn-danger" style="width:100%;padding:12px;margin-top:12px;" onclick="submitCancelRequest()">Envoyer ma demande d’annulation</button>
+    </div>
+  </div>
+
   <script src="/app.js?v=31"></script>
-  <script src="/ws-extras.js?v=30"></script>
-  <script src="/aiStudio.js?v=30"></script>
+  <script src="/ws-extras.js?v=32"></script>
+  <script src="/aiStudio.js?v=32"></script>
 </body>
 </html>
