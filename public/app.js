@@ -1652,7 +1652,7 @@ function initClientMap() {
   if (clientMap) { clientMap.remove(); clientMap = null; }
   const rLat = store?.lat || 49.1315, rLng = store?.lng || 6.1710;
   clientMap = L.map('clientMap').setView([rLat, rLng], 14);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
     maxZoom: 19,
     attribution: '© OpenStreetMap'
   }).addTo(clientMap);
@@ -2018,7 +2018,7 @@ function initOrRefreshAdminFleetMap() {
   const r = adminFleet.restaurant || { lat: 49.1315, lng: 6.1710 };
   if (!adminFleetMap) {
     adminFleetMap = L.map('adminFleetMap').setView([r.lat, r.lng], 13);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(adminFleetMap);
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(adminFleetMap);
     adminFleetLayer = L.layerGroup().addTo(adminFleetMap);
   }
   adminFleetMap.invalidateSize();
@@ -3325,7 +3325,7 @@ function initOrRefreshAdminZoneMap() {
 
   if (!adminZoneMap) {
     adminZoneMap = L.map('adminZoneMap', { scrollWheelZoom: true }).setView([lat, lng], 12);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
       maxZoom: 19,
       attribution: '© OpenStreetMap'
     }).addTo(adminZoneMap);
@@ -3842,7 +3842,7 @@ function renderDriverTourMap() {
   const r = st.restaurant || { lat: 49.1315, lng: 6.1710 };
   if (!driverTourMap) {
     driverTourMap = L.map('driverTourMap').setView([r.lat, r.lng], 13);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(driverTourMap);
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(driverTourMap);
     driverTourLayer = L.layerGroup().addTo(driverTourMap);
   }
   driverTourMap.invalidateSize();
@@ -3957,7 +3957,7 @@ function initDriverMap() {
   if (driverMap) { driverMap.remove(); driverMap = null; }
   const rLat = store?.lat || 49.1315, rLng = store?.lng || 6.1710;
   driverMap = L.map('driverMap').setView([rLat, rLng], 14);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(driverMap);
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(driverMap);
   L.marker([rLat, rLng], { icon: makePinIcon('Resto', '#141517') }).addTo(driverMap);
   dHomeMarker = null; dDriverMarker = null; dRouteLine = null;
   if (activeDriverOrder?.clientLat && activeDriverOrder?.clientLng) {
