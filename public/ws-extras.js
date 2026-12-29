@@ -166,16 +166,68 @@
   };
   wrap('renderAdminStoreBar', updateQuickBar);
 
-  // ---------- Admin : tableau de bord ----------
-  function dashCard(o, mode) {
+  // ---------- Admin : tableau de bord tactique (1 clic par étape) ----------
+  window.dashSetStatus = async function (id, status) {
+    try {
+      await api(`/api/admin/orders/${id}/status`, { method: 'POST', body: JSON.stringify({ status }) });
+      showToast(status === 'READY_FOR_PICKUP' ? 'Commande prête !' : (status === 'DELIVERED' ? 'Commande terminée !' : 'Statut mis à jour.'));
+      await loadAdminState();
+    } catch (e) { showToast(e.message); }
+  };
+  window.dashQuickDispatch = async function (orderId, driverId) {
+    try {
+      await api('/api/admin/fleet/assign', { method: 'POST', body: JSON.stringify({ driverId, orderIds: [orderId], startNow: true }) });
+      showToast('Livreur envoyé en mission !');
+      await loadAdminState();
+    } catch (e) { showToast(e.message); }
+  };
+
+  function dashCard(o, mode, bestDrv) {
     const items = (o.items || []).map(i => `${i.qty}× ${esc(i.name)}`).join(', ');
-    let right = '';
-    if (mode === 'pend') right = `<div style="display:flex;gap:6px;margin-top:8px;"><button class="btn btn-brand btn-sm" style="flex:1" onclick="adminAcceptOrder('${o.id}')">Accepter</button><button class="btn btn-danger-soft btn-sm" onclick="adminRejectOrder('${o.id}')">Refuser</button></div>`;
-    if (mode === 'kit' && o.dueAt) right = `<span class="sla ${o.isLate ? 'late' : ''}" data-due="${esc(o.dueAt)}"></span>`;
-    if (mode === 'del') right = `<span style="color:var(--blue);font-weight:700;">${esc(o.driver?.name || 'Livreur')}</span>`;
-    return `<div class="dash-card ${o.isLate ? 'late' : ''}"><div class="row"><strong>${esc(o.orderNumber)} • ${esc(o.customerName)}</strong>${mode === 'pend' ? '' : right}</div>
-      <div class="its">${items}</div><div class="row" style="margin-top:6px;"><span style="color:var(--muted)">${o.fulfillmentType === 'pickup' ? 'À emporter' : 'Livraison'}${o.paymentStatus === 'CASH_ON_DELIVERY' ? ' • Espèces' : ''}</span><strong>${euro(o.total)}</strong></div>${mode === 'pend' ? right : ''}</div>`;
+    const isPickup = o.fulfillmentType === 'pickup';
+    const payTag = o.paymentStatus === 'CASH_ON_DELIVERY' ? ' • Espèces' : '';
+    let badge = '';
+    let bar = '';
+    let actions = '';
+
+    if (mode === 'pend') {
+      badge = `<span class="pill pill-amber" style="font-size:11px;">Nouvelle</span>`;
+      actions = `<div class="dash-actions">
+        <button class="btn btn-brand btn-sm" style="flex:1" onclick="adminAcceptOrder('${o.id}')">✓ Accepter</button>
+        <button class="btn btn-danger-soft btn-sm" onclick="adminRejectOrder('${o.id}')" title="Refuser">✕</button>
+      </div>`;
+    } else if (mode === 'kit') {
+      const isReady = o.status === 'READY_FOR_PICKUP';
+      badge = isReady
+        ? `<span class="pill pill-open" style="font-size:11px;">Prête</span>`
+        : (o.dueAt ? `<span class="sla ${o.isLate ? 'late' : ''}" data-due="${esc(o.dueAt)}" data-start="${esc(o.acceptedAt || o.createdAt || '')}"></span>` : '');
+      if (!isReady && o.dueAt) bar = `<div class="dash-bar"><i data-bar-due="${esc(o.dueAt)}" data-bar-start="${esc(o.acceptedAt || o.createdAt || '')}" style="width:50%"></i></div>`;
+      if (!isReady) {
+        actions = `<div class="dash-actions"><button class="btn btn-ink btn-sm" style="flex:1" onclick="dashSetStatus('${o.id}','READY_FOR_PICKUP')">✓ Marquer prête</button></div>`;
+      } else if (isPickup) {
+        actions = `<div class="dash-actions"><button class="btn btn-brand btn-sm" style="flex:1" onclick="dashSetStatus('${o.id}','DELIVERED')">✓ Remise au client</button></div>`;
+      } else if (bestDrv) {
+        actions = `<div class="dash-actions"><button class="btn btn-blue btn-sm" style="flex:1" onclick="dashQuickDispatch('${o.id}','${bestDrv.id}')">Envoyer → ${esc(bestDrv.fullName.split(' ')[0])}</button></div>`;
+      } else {
+        actions = `<div class="dash-actions"><button class="btn btn-soft btn-sm" style="flex:1" onclick="switchAdminTab('fleet')">Choisir un livreur</button></div>`;
+      }
+    } else if (mode === 'del') {
+      badge = `<span class="pill pill-blue" style="font-size:11px;">${esc(o.driver?.name || 'En route')}</span>`;
+      actions = `<div class="dash-actions"><button class="btn btn-soft btn-sm" style="flex:1" onclick="dashSetStatus('${o.id}','DELIVERED')">✓ Livrée</button></div>`;
+    }
+
+    return `<div class="dash-card ${o.isLate ? 'late' : ''}">
+      <div class="row"><span class="ord-num">${esc(o.orderNumber)} • ${esc(o.customerName)}</span>${badge}</div>
+      <div class="its">${items}</div>
+      ${bar}
+      <div class="row" style="margin-top:6px;">
+        <span style="color:var(--muted);font-size:11.5px;">${isPickup ? 'À emporter' : 'Livraison'}${payTag}</span>
+        <span class="ord-price">${euro(o.total)}</span>
+      </div>
+      ${actions}
+    </div>`;
   }
+
   function renderAdminDashboard() {
     const box = $('dashLive');
     if (!box || typeof adminOrders === 'undefined') return;
@@ -183,16 +235,27 @@
     const pend = adminOrders.filter(o => o.status === 'AWAITING_ACCEPTANCE' && ok(o));
     const kit = adminOrders.filter(o => ['PREPARING', 'READY_FOR_PICKUP', 'SCHEDULED'].includes(o.status) && ok(o));
     const del = adminOrders.filter(o => o.status === 'OUT_FOR_DELIVERY');
-    const col = (t, list, mode) => `<div class="dash-col"><h4><span>${t}</span><span>${list.length}</span></h4>${list.length ? list.map(o => dashCard(o, mode)).join('') : '<div class="dash-empty">Rien pour le moment.</div>'}</div>`;
-    box.innerHTML = col('À accepter', pend, 'pend') + col('En cuisine', kit, 'kit') + col('En livraison', del, 'del');
+    const drivers = (window.adminFleet || adminFleet)?.drivers || [];
+    const bestDrv = drivers.find(d => d.isOnline) || drivers[0] || null;
+
+    const col = (cls, t, list, mode) => `<div class="dash-col ${cls}"><h4><span>${t}</span><span class="col-cnt">${list.length}</span></h4>${list.length ? list.map(o => dashCard(o, mode, bestDrv)).join('') : '<div class="dash-empty">Tout est calme.</div>'}</div>`;
+    box.innerHTML = col('col-pend', '1. À accepter', pend, 'pend') + col('col-kit', '2. En cuisine', kit, 'kit') + col('col-del', '3. En livraison', del, 'del');
     const bd = $('admDashBadge'); if (bd) bd.textContent = pend.length + kit.length + del.length;
 
     const fl = $('dashFleet');
-    const drivers = (window.adminFleet || adminFleet)?.drivers || [];
-    if (fl) fl.innerHTML = drivers.length ? drivers.map(d => `
-      <div class="dash-line"><div><strong>${esc(d.fullName)}</strong> <span class="pill ${d.isOnline ? 'pill-open' : 'pill-neutral'}" style="font-size:10.5px;padding:2px 7px;">${d.isOnline ? 'En ligne' : 'Hors ligne'}</span>
-        <div style="font-size:11.5px;color:var(--muted);">${d.distanceToRestoKm != null ? d.distanceToRestoKm.toFixed(1).replace('.', ',') + ' km du resto' : 'GPS non partagé'} • ${d.carriedCount} commande(s)${d.route?.totalKm ? ` • tournée ${d.route.totalKm.toFixed(1).replace('.', ',')} km / ~${d.route.totalEtaMin} min` : ''}</div></div>
-        ${d.phone ? `<a class="btn btn-soft btn-sm" href="tel:${esc(d.phone)}">Appeler</a>` : ''}</div>`).join('')
+    if (fl) fl.innerHTML = drivers.length ? `<div class="unit-grid">${drivers.map(d => `
+      <div class="unit-card ${d.isOnline ? 'online' : ''}">
+        <div class="unit-top">
+          <strong>${esc(d.fullName)}</strong>
+          <span class="pill ${d.isOnline ? 'pill-open' : 'pill-neutral'}" style="font-size:10.5px;padding:2px 8px;">${d.isOnline ? 'En ligne' : 'Hors ligne'}</span>
+        </div>
+        <div class="unit-meta">${d.distanceToRestoKm != null ? d.distanceToRestoKm.toFixed(1).replace('.', ',') + ' km du resto' : 'GPS inactif'} • <strong>${d.carriedCount}</strong> course(s)</div>
+        ${d.route?.totalKm ? `<div class="unit-meta" style="color:var(--blue);font-weight:600;">Tournée : ${d.route.totalKm.toFixed(1).replace('.', ',')} km (~${d.route.totalEtaMin} min)</div>` : ''}
+        <div style="display:flex;gap:6px;margin-top:4px;">
+          ${d.phone ? `<a class="btn btn-soft btn-sm" style="flex:1" href="tel:${esc(d.phone)}">Appeler</a>` : ''}
+          <button type="button" class="btn btn-ghost btn-sm" onclick="switchAdminTab('fleet')">Carte</button>
+        </div>
+      </div>`).join('')}</div>`
       : '<div class="dash-empty">Aucun livreur configuré.</div>';
 
     const st = window._wsLastStats || {};
@@ -202,10 +265,7 @@
     const late = adminOrders.filter(o => o.status === 'PREPARING' && o.isLate).length;
     const ins = $('dashInsights');
     if (ins) ins.innerHTML = `
-      <div class="dash-line"><span>Chiffre du service</span><strong>${euro(st.serviceTotalWithDelivery || 0)}</strong></div>
-      <div class="dash-line"><span>Hors livraison</span><strong>${euro(st.serviceTotalWithoutDelivery || 0)}</strong></div>
-      <div class="dash-line"><span>Commandes / panier moyen</span><strong>${st.serviceOrdersCount || 0} • ${euro(st.serviceAvgWithDelivery || 0)}</strong></div>
-      <div class="dash-line"><span>Rythme</span><strong>${euro(pace)} / h</strong></div>
+      <div class="dash-line"><span>Rythme du service</span><strong>${euro(pace)} / h</strong></div>
       <div class="dash-line"><span>Plats en rupture</span><strong style="color:${out ? 'var(--amber)' : 'inherit'}">${out}</strong></div>
       <div class="dash-line"><span>Commandes en retard</span><strong style="color:${late ? 'var(--danger)' : 'inherit'}">${late}</strong></div>
       <div class="dash-line"><span>Espèces / en ligne</span><strong>${euro(st.serviceCashRevenue || 0)} / ${euro((st.serviceOnlineRevenue || 0) + (st.serviceRibRevenue || 0))}</strong></div>`;
@@ -229,12 +289,20 @@
   });
 
   setInterval(() => {
+    const now = Date.now();
     document.querySelectorAll('.sla[data-due]').forEach(el => {
-      const diff = new Date(el.dataset.due).getTime() - Date.now();
+      const diff = new Date(el.dataset.due).getTime() - now;
       const a = Math.abs(Math.round(diff / 1000));
       const t = `${String(Math.floor(a / 60)).padStart(2, '0')}:${String(a % 60).padStart(2, '0')}`;
       el.textContent = diff >= 0 ? t : `+${t} retard`;
       el.classList.toggle('late', diff < 0);
+    });
+    document.querySelectorAll('[data-bar-due]').forEach(bar => {
+      const due = new Date(bar.dataset.barDue).getTime();
+      const start = bar.dataset.barStart ? new Date(bar.dataset.barStart).getTime() : (due - 15 * 60000);
+      const total = Math.max(60000, due - start);
+      const pct = Math.max(0, Math.min(100, ((due - now) / total) * 100));
+      bar.style.width = (due < now ? 100 : pct) + '%';
     });
   }, 1000);
 
