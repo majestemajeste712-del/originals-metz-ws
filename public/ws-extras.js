@@ -332,3 +332,187 @@
     } catch (e) { showToast(e.message); }
   };
 })();
+
+
+// ==================== V2.3 : 3 APPS DISTINCTES (WS / WS MANAGER / WS DRIVER) + ANNULATION & REMBOURSEMENT ====================
+(function () {
+  const $ = id => document.getElementById(id);
+  const APP_MODE = document.body.dataset.wsApp || 'client'; // 'client' | 'manager' | 'driver'
+
+  function wrapFn(name, after) {
+    const orig = window[name];
+    if (typeof orig !== 'function') return;
+    window[name] = function (...args) {
+      const res = orig.apply(this, args);
+      const run = () => { try { after && after.apply(this, args); } catch (e) { console.warn(name, e); } };
+      if (res && typeof res.then === 'function') return res.then(v => { run(); return v; });
+      run();
+      return res;
+    };
+  }
+
+  function syncAppGate() {
+    const gate = $('appGateScreen');
+    if (!gate) return;
+    const needManager = APP_MODE === 'manager' && !hasAdminAccess(user);
+    const needDriver = APP_MODE === 'driver' && !hasDriverAccess(user) && !hasAdminAccess(user);
+    if (!needManager && !needDriver) {
+      gate.style.display = 'none';
+      return;
+    }
+    hideAllViews();
+    gate.style.display = 'flex';
+    const isMgr = APP_MODE === 'manager';
+    $('gateAppTag').textContent = isMgr ? 'MANAGER' : 'DRIVER';
+    $('gateTitle').textContent = isMgr ? 'WS Manager' : 'WS Driver';
+    $('gateSub').textContent = isMgr
+      ? 'Espace restaurateur : gérez vos commandes, annulations, menus, marketing, finances et livreurs.'
+      : 'Espace livreur : passez en ligne, scannez les tickets QR et suivez votre itinéraire optimisé.';
+    $('gateIdent').placeholder = isMgr ? 'Ex : ADMINSHOP' : 'Ex : Livreur';
+    $('gateErr').textContent = user
+      ? `Connecté en tant que ${user.fullName} — utilisez un compte ${isMgr ? 'Administrateur' : 'Livreur'}.`
+      : '';
+  }
+
+  window.doGateLogin = async function () {
+    $('gateErr').textContent = '';
+    const btn = $('gateSubmitBtn');
+    btn.disabled = true;
+    try {
+      const res = await api('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ identifier: $('gateIdent').value.trim(), password: $('gatePass').value })
+      });
+      token = res.token;
+      safeStorage.set('ws_auth_token', token);
+      user = res.user;
+      activeWorkspace = 'auto';
+      $('gatePass').value = '';
+      await bootstrap();
+      syncAppGate();
+    } catch (e) {
+      $('gateErr').textContent = e.message || 'Identifiants incorrects.';
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  wrapFn('routeByRoleAndUrl', syncAppGate);
+  wrapFn('doLogout', () => {
+    if (APP_MODE === 'manager') history.replaceState({}, '', '/manager');
+    else if (APP_MODE === 'driver') history.replaceState({}, '', '/driver');
+    syncAppGate();
+  });
+
+  // Branding dédié par application dans la barre supérieure
+  wrapFn('renderNavbar', () => {
+    const titleEl = $('navStoreName');
+    const tagEl = $('navRoleTag');
+    const nav = $('navActions');
+    if (hasAdminAccess(user) || APP_MODE === 'manager') {
+      if (titleEl) titleEl.textContent = 'WS Manager';
+      if (tagEl) tagEl.textContent = 'PRO';
+      if (nav && hasAdminAccess(user) && !nav.querySelector('.ws-app-links')) {
+        nav.insertAdjacentHTML('afterbegin',
+          `<a href="/" target="_blank" class="btn btn-ghost btn-sm desk-only ws-app-links">WS Commande</a>
+           <a href="/driver" target="_blank" class="btn btn-ghost btn-sm desk-only ws-app-links">WS Driver</a>`);
+      }
+    } else if (hasDriverAccess(user) || APP_MODE === 'driver') {
+      if (titleEl) titleEl.textContent = 'WS Driver';
+      if (tagEl) tagEl.textContent = 'GPS';
+    }
+  });
+
+  // Appliquer image de bannière personnalisée si configurée
+  wrapFn('renderStoreHero', () => {
+    const img = document.querySelector('.hero-card > img');
+    if (img && store?.heroBannerUrl) img.src = store.heroBannerUrl;
+  });
+
+  // ---------- Demande d'annulation & remboursement (Client : 1 seule demande max) ----------
+  window.openCancelRequestModal = function () {
+    if (!trackedOrder) return;
+    $('cancelReqReason').value = '';
+    $('cancelReqErr').textContent = '';
+    $('cancelReqModal').classList.add('open');
+  };
+
+  window.submitCancelRequest = async function () {
+    if (!trackedOrder) return;
+    const reason = $('cancelReqReason').value.trim();
+    if (reason.length < 3) { $('cancelReqErr').textContent = 'Indiquez un court motif.'; return; }
+    const btn = $('cancelReqSubmitBtn');
+    btn.disabled = true;
+    try {
+      const r = await api(`/api/orders/${trackedOrder.id}/request-cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason })
+      });
+      trackedOrder = r.order;
+      closeModal('cancelReqModal');
+      renderTrackedOrder();
+      showToast('Demande d’annulation envoyée au restaurant.');
+    } catch (e) {
+      $('cancelReqErr').textContent = e.message;
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  wrapFn('renderTrackedOrder', () => {
+    const box = $('trCancelBox');
+    const o = trackedOrder;
+    if (!box || !o) return;
+    if (o.cancelStatus === 'PENDING') {
+      box.innerHTML = `<div class="cancel-box pending"><strong>Demande d’annulation en attente</strong><div>Motif : ${esc(o.cancelReason)} — En attente de validation du restaurant.</div></div>`;
+    } else if (o.cancelStatus === 'APPROVED') {
+      const refTxt = o.refundStatus === 'REFUNDED' ? 'Remboursement déclenché.' : (o.refundStatus === 'MANUAL_REQUIRED' ? 'Remboursement en cours de traitement par le restaurant.' : 'Commande annulée.');
+      box.innerHTML = `<div class="cancel-box approved"><strong>Annulation autorisée</strong><div>${esc(o.cancelAdminNote || refTxt)}</div></div>`;
+    } else if (o.cancelStatus === 'REJECTED') {
+      box.innerHTML = `<div class="cancel-box rejected"><strong>Demande d’annulation refusée</strong><div>${esc(o.cancelAdminNote || 'Votre commande est déjà en cours de préparation.')}</div></div>`;
+    } else if (o.status !== 'DELIVERED' && o.status !== 'CANCELLED' && !o.cancelRequested) {
+      box.innerHTML = `<button type="button" class="btn btn-danger-soft btn-sm" style="width:100%;" onclick="openCancelRequestModal()">Demander l’annulation (1 demande max)</button>`;
+    } else {
+      box.innerHTML = '';
+    }
+  });
+
+  // ---------- Décision Admin sur les demandes d'annulation (WS Manager) ----------
+  window.adminDecideCancel = async function (orderId, decision) {
+    const label = decision === 'approve'
+      ? 'Autoriser l’annulation et rembourser le client si payé en ligne ?'
+      : 'Refuser la demande d’annulation et maintenir la commande ?';
+    if (!confirm(label)) return;
+    try {
+      const r = await api(`/api/admin/orders/${orderId}/cancel-decision`, {
+        method: 'POST',
+        body: JSON.stringify({ decision })
+      });
+      showToast(decision === 'approve'
+        ? (r.refund?.message || 'Commande annulée.')
+        : 'Demande d’annulation refusée.');
+      await loadAdminState();
+    } catch (e) { showToast(e.message); }
+  };
+
+  function renderCancelAlerts() {
+    const box = $('dashCancelAlerts');
+    if (!box || typeof adminOrders === 'undefined') return;
+    const reqs = adminOrders.filter(o => o.cancelRequested && o.cancelStatus === 'PENDING');
+    if (!reqs.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    box.style.display = 'block';
+    box.innerHTML = reqs.map(o => `
+      <div class="cancel-alert-card">
+        <div>
+          <strong style="color:var(--danger);">Demande d’annulation — ${esc(o.orderNumber)} (${esc(o.customerName)} • ${euro(o.total)})</strong>
+          <div style="font-size:12.5px;color:var(--ink-soft);margin-top:3px;">Motif client : <em>« ${esc(o.cancelReason)} »</em> • ${o.paymentStatus === 'PAID' ? 'Payée en ligne (remboursement auto)' : 'Espèces'}</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-danger btn-sm" onclick="adminDecideCancel('${o.id}','approve')">✓ Autoriser &amp; Rembourser</button>
+          <button type="button" class="btn btn-soft btn-sm" onclick="adminDecideCancel('${o.id}','reject')">✕ Refuser</button>
+        </div>
+      </div>`).join('');
+  }
+  wrapFn('renderAdminDashboard', renderCancelAlerts);
+  wrapFn('renderAdminOrders', renderCancelAlerts);
+})();

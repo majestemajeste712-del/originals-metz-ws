@@ -85,6 +85,8 @@ function defaultStoreConfig() {
     prepMinutesBeforeLate: 15,
     autoAcceptOrders: false,
     heroVideoUrl: '',
+    heroBannerUrl: '/images/banner.jpg',
+    bannerTagline: '',
     allowCashPayment: true,
     allowBankTransfer: false,
     paymentProvider: 'test', // 'test' | 'sumup' | 'bank_rib' | 'stripe'
@@ -329,6 +331,12 @@ async function init() {
     await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS route_stop_index INTEGER DEFAULT 0;');
     await db.exec('ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS video_url TEXT;');
     await db.exec("ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS media_anim TEXT DEFAULT 'none';");
+    await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancel_requested INTEGER DEFAULT 0;');
+    await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancel_reason TEXT;');
+    await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancel_requested_at TEXT;');
+    await db.exec("ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancel_status TEXT DEFAULT 'NONE';");
+    await db.exec('ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancel_admin_note TEXT;');
+    await db.exec("ALTER TABLE orders ADD COLUMN IF NOT EXISTS refund_status TEXT DEFAULT 'NONE';");
     const tables = [
       'store_settings', 'users', 'sessions', 'menu_items', 'orders', 'order_messages',
       'reviews', 'polls', 'poll_votes', 'admin_notifications', 'media_assets', 'promo_codes', 'loyalty_history'
@@ -356,6 +364,12 @@ async function init() {
     await addOrdCol('loyalty_discount', 'DOUBLE PRECISION DEFAULT 0');
     await addOrdCol('driver_id', 'TEXT');
     await addOrdCol('route_stop_index', 'INTEGER DEFAULT 0');
+    await addOrdCol('cancel_requested', 'INTEGER DEFAULT 0');
+    await addOrdCol('cancel_reason', 'TEXT');
+    await addOrdCol('cancel_requested_at', 'TEXT');
+    await addOrdCol('cancel_status', "TEXT DEFAULT 'NONE'");
+    await addOrdCol('cancel_admin_note', 'TEXT');
+    await addOrdCol('refund_status', "TEXT DEFAULT 'NONE'");
     const menuCols = await db.all('PRAGMA table_info(menu_items)');
     if (!menuCols.some(c => c.name === 'video_url')) await db.exec('ALTER TABLE menu_items ADD COLUMN video_url TEXT;');
     if (!menuCols.some(c => c.name === 'media_anim')) await db.exec("ALTER TABLE menu_items ADD COLUMN media_anim TEXT DEFAULT 'none';");
@@ -604,6 +618,13 @@ async function updateStore(patch) {
   if (patch.heroVideoUrl !== undefined) {
     const hv = String(patch.heroVideoUrl || '').trim();
     next.heroVideoUrl = (hv === '' || hv.startsWith('/uploads/') || hv.startsWith('https://')) ? hv.slice(0, 300) : current.heroVideoUrl;
+  }
+  if (patch.heroBannerUrl !== undefined) {
+    const hb = String(patch.heroBannerUrl || '').trim();
+    next.heroBannerUrl = (hb === '' || hb.startsWith('/uploads/') || hb.startsWith('/images/') || hb.startsWith('https://')) ? (hb || '/images/banner.jpg').slice(0, 300) : current.heroBannerUrl;
+  }
+  if (patch.bannerTagline !== undefined) {
+    next.bannerTagline = clip(patch.bannerTagline, 120);
   }
   for (const k of allowed) {
     if (patch[k] !== undefined) next[k] = patch[k];
@@ -1389,6 +1410,12 @@ async function mapOrder(row, includeMessages = true) {
     driverId: row.driver_id || null,
     routeStopIndex: Number(row.route_stop_index || 0),
     driver: JSON.parse(row.driver_json || '{}'),
+    cancelRequested: Boolean(row.cancel_requested),
+    cancelReason: row.cancel_reason || '',
+    cancelRequestedAt: row.cancel_requested_at || null,
+    cancelStatus: row.cancel_status || 'NONE',
+    cancelAdminNote: row.cancel_admin_note || '',
+    refundStatus: row.refund_status || 'NONE',
     messages: msgs.map(m => ({ id: m.id, sender: m.sender, senderName: m.sender_name, text: m.text, timestamp: m.timestamp })),
     createdAt: row.created_at, deliveredAt: row.delivered_at
   };
@@ -1593,6 +1620,51 @@ async function rejectOrderAtomic(orderId) {
     if (ord.loyaltyPointsEarned > 0) {
       await adjustUserLoyaltyPoints(ord.userId, -ord.loyaltyPointsEarned, `Annulation points (commande refusée ${ord.orderNumber})`, ord.id);
     }
+  }
+  return getOrderById(orderId);
+}
+
+async function requestOrderCancelAtomic(orderId, userId, reason) {
+  const ord = await getOrderById(orderId);
+  if (!ord) throw new Error('Commande introuvable.');
+  if (ord.userId !== userId) throw new Error('Vous ne pouvez annuler que vos propres commandes.');
+  if (ord.status === 'DELIVERED' || ord.status === 'CANCELLED') {
+    throw new Error('Cette commande ne peut plus être annulée.');
+  }
+  if (ord.cancelRequested) {
+    throw new Error('Vous avez déjà utilisé votre unique demande d’annulation pour cette commande.');
+  }
+  const cleanReason = clip(reason || 'Demande client', 220);
+  const nowIso = new Date().toISOString();
+  const res = await getDb().run(`
+    UPDATE orders
+    SET cancel_requested = 1, cancel_reason = ?, cancel_requested_at = ?, cancel_status = 'PENDING'
+    WHERE id = ? AND COALESCE(cancel_requested, 0) = 0 AND status NOT IN ('DELIVERED', 'CANCELLED')
+  `, [cleanReason, nowIso, orderId]);
+  if (res.changes === 0) throw new Error('Demande d’annulation déjà enregistrée.');
+  return getOrderById(orderId);
+}
+
+async function resolveOrderCancelAtomic(orderId, { decision, note = '', refundStatus = 'NONE' }) {
+  const ord = await getOrderById(orderId);
+  if (!ord) throw new Error('Commande introuvable.');
+  if (!ord.cancelRequested || ord.cancelStatus !== 'PENDING') {
+    throw new Error('Aucune demande d’annulation en attente sur cette commande.');
+  }
+  const cleanNote = clip(note, 220);
+  if (decision === 'approve') {
+    await getDb().run(`
+      UPDATE orders
+      SET status = 'CANCELLED', cancel_status = 'APPROVED', cancel_admin_note = ?, refund_status = ?, is_late = 0
+      WHERE id = ?
+    `, [cleanNote, refundStatus || 'NONE', orderId]);
+    invalidateStatsCache();
+  } else {
+    await getDb().run(`
+      UPDATE orders
+      SET cancel_status = 'REJECTED', cancel_admin_note = ?
+      WHERE id = ?
+    `, [cleanNote, orderId]);
   }
   return getOrderById(orderId);
 }
@@ -2050,7 +2122,8 @@ module.exports = {
   addAdminNotification, getAdminNotifications, getUnreadNotificationCount, markAdminNotificationsRead,
   getPromoCodes, validatePromoCode, upsertPromoCode, togglePromoCode, deletePromoCode,
   getUserLoyalty, adjustUserLoyaltyPoints, quoteOrder,
-  createOrder, markOrderPaidAtomic, acceptOrderAtomic, rejectOrderAtomic, updateOrderFields, addOrderMessage,
+  createOrder, markOrderPaidAtomic, acceptOrderAtomic, rejectOrderAtomic,
+  requestOrderCancelAtomic, resolveOrderCancelAtomic, updateOrderFields, addOrderMessage,
   createDriverAccount, getDriversFleet, getUserById, updateDriverPresence, getDriverCarriedOrders,
   getOrderById, getOrderByTicketToken, getOrderByClientToken, getOrderByStripeSession,
   getUserOrders, getRecentPaidOrders, getActiveKitchenAndScheduledOrders, getPendingAcceptanceOrders, getDriverActiveOrders,

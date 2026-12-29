@@ -84,6 +84,7 @@ app.get('/uploads/:filename', async (req, res, next) => {
 });
 
 app.use(express.static(path.join(__dirname, '..', 'public'), {
+  index: false,
   maxAge: '1h',
   setHeaders: (res, filePath) => {
     if (/\.(html|js|css)$/i.test(filePath)) {
@@ -1622,6 +1623,56 @@ app.post('/api/admin/orders/:id/reject', requirePerm('canManageOrders'), async (
   res.json({ order: rejected, refund });
 });
 
+// Demande d'annulation + remboursement par le client (1 SEULE demande autorisée par commande, validation admin requise)
+app.post('/api/orders/:id/request-cancel', requireAuth, async (req, res) => {
+  try {
+    const updated = await db.requestOrderCancelAtomic(req.params.id, req.user.id, req.body?.reason || 'Demande d’annulation client');
+    const baseUrl = await getBaseUrl(req);
+    const enriched = await enrichOrderWithQr(updated, baseUrl);
+    const notif = await db.addAdminNotification({
+      type: 'order',
+      title: `Demande d’annulation : ${updated.orderNumber}`,
+      body: `${updated.customerName} (${updated.total.toFixed(2)} €) — Motif : ${updated.cancelReason}`,
+      orderId: updated.id
+    });
+    const unreadNotifications = await db.getUnreadNotificationCount();
+    realtime.emit('admin', 'order_updated', { order: updated, notification: notif, unreadNotifications, cancelAlert: true });
+    realtime.emit(`order:${updated.id}`, 'order_updated', { order: enriched });
+    res.json({ order: enriched });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Décision Admin sur une demande d'annulation client (Autoriser + rembourser OU Refuser)
+app.post('/api/admin/orders/:id/cancel-decision', requirePerm('canManageOrders'), async (req, res) => {
+  try {
+    const decision = req.body?.decision === 'approve' ? 'approve' : 'reject';
+    const note = String(req.body?.note || '').trim();
+    const order = await db.getOrderById(req.params.id);
+    if (!order) return res.status(404).json({ error: 'Commande introuvable.' });
+    if (!order.cancelRequested || order.cancelStatus !== 'PENDING') {
+      return res.status(400).json({ error: 'Aucune demande d’annulation en attente.' });
+    }
+    let refund = { attempted: false, ok: false, message: '' };
+    let refundStatus = 'NOT_APPLICABLE';
+    if (decision === 'approve' && order.paymentStatus === 'PAID') {
+      refund = await tryAutoRefundOrder(order);
+      refundStatus = refund.ok ? 'REFUNDED' : (refund.attempted ? 'MANUAL_REQUIRED' : 'REFUNDED');
+    }
+    const updated = await db.resolveOrderCancelAtomic(order.id, { decision, note: note || refund.message, refundStatus });
+    const baseUrl = await getBaseUrl(req);
+    const enriched = await enrichOrderWithQr(updated, baseUrl);
+    realtime.emit(`order:${updated.id}`, 'order_updated', { order: enriched, refund });
+    realtime.emit('admin', 'order_updated', { order: updated, stats: await db.getTodayStats() });
+    realtime.emit('driver', 'order_updated', { order: updated });
+    await emitFleetSnapshot();
+    res.json({ order: updated, refund });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // Test en direct de la connexion réelle à l'API SumUp avant de prendre de l'argent réel
 app.post('/api/admin/payments/test-sumup', requirePerm('canManageStore'), async (req, res) => {
   try {
@@ -1784,31 +1835,38 @@ app.get('/ticket/:id', requireRole('admin', 'driver'), async (req, res) => {
   <style>
     * { box-sizing:border-box; margin:0; padding:0; }
     body { font-family:'Courier New',Courier,monospace; background:#e5e7eb; padding:18px; display:flex; justify-content:center; }
-    .ticket { width:80mm; background:#fff; color:#000; padding:14px; box-shadow:0 6px 24px rgba(0,0,0,0.18); }
+    .ticket { width:80mm; background:#fff; color:#000; padding:14px; box-shadow:0 10px 30px rgba(0,0,0,0.18); border-radius:4px; }
     .ws-head { text-align:center; border-bottom:3px solid #000; padding-bottom:10px; margin-bottom:10px; }
-    .ws-logo { font-size:44px; font-weight:900; letter-spacing:8px; background:#000; color:#fff; display:inline-block; padding:4px 20px; border-radius:4px; }
-    .ws-sub { font-size:11px; font-weight:bold; margin-top:6px; }
-    .order-box { text-align:center; border:2px solid #000; padding:8px; margin:10px 0; }
-    .order-num { font-size:26px; font-weight:900; }
-    .sched { background:#000; color:#fff; padding:5px; font-size:12px; font-weight:bold; text-align:center; margin:8px 0; }
-    .meta { font-size:12px; line-height:1.5; border-bottom:1px dashed #000; padding-bottom:8px; margin-bottom:8px; }
-    table { width:100%; border-collapse:collapse; font-size:13px; margin-bottom:10px; }
-    td { padding:5px 0; vertical-align:top; }
-    .qty { width:30px; font-weight:900; }
-    .inst { font-size:11px; font-weight:bold; background:#f3f4f6; border-left:3px solid #000; padding:3px 5px; margin-top:3px; }
-    .price { text-align:right; white-space:nowrap; font-weight:bold; }
+    .ws-logo { font-size:40px; font-weight:900; letter-spacing:8px; background:#000; color:#fff; display:inline-block; padding:4px 20px; border-radius:4px; }
+    .ws-sub { font-size:11px; font-weight:900; margin-top:7px; letter-spacing:0.06em; }
+    .order-box { text-align:center; border:3px solid #000; padding:10px 8px; margin:10px 0; }
+    .order-num { font-size:30px; font-weight:900; letter-spacing:1px; }
+    .mode-pill { display:inline-block; margin-top:6px; background:#000; color:#fff; padding:4px 10px; font-weight:900; font-size:12px; letter-spacing:0.04em; }
+    .sched { background:#000; color:#fff; padding:6px; font-size:12px; font-weight:900; text-align:center; margin:8px 0; }
+    .meta { font-size:12px; line-height:1.55; border-bottom:2px dashed #000; padding-bottom:8px; margin-bottom:10px; }
+    table { width:100%; border-collapse:collapse; font-size:13.5px; margin-bottom:10px; }
+    td { padding:6px 0; vertical-align:top; border-bottom:1px dotted #9ca3af; }
+    tr:last-child td { border-bottom:none; }
+    .qty { width:34px; font-weight:900; font-size:15px; }
+    .inst { font-size:11.5px; font-weight:900; background:#f3f4f6; border-left:4px solid #000; padding:4px 6px; margin-top:4px; }
+    .price { text-align:right; white-space:nowrap; font-weight:900; }
     .totals { border-top:2px solid #000; border-bottom:2px solid #000; padding:8px 0; margin:10px 0; font-size:13px; }
     .trow { display:flex; justify-content:space-between; margin:3px 0; }
-    .trow.big { font-size:18px; font-weight:900; margin-top:6px; }
+    .trow.big { font-size:19px; font-weight:900; margin-top:6px; padding-top:6px; border-top:1px dashed #000; }
+    .pay-banner { text-align:center; border:2px solid #000; padding:6px; font-size:12px; font-weight:900; margin:8px 0; }
     .qr-box { text-align:center; margin-top:10px; }
-    .qr-box img { width:165px; height:165px; }
-    .qr-note { font-size:11px; font-weight:bold; margin-top:4px; }
+    .qr-box img { width:168px; height:168px; }
+    .qr-note { font-size:11px; font-weight:900; margin-top:4px; line-height:1.4; }
     .no-print { margin-top:14px; text-align:center; }
     .btn { background:#000; color:#fff; border:none; padding:10px 18px; border-radius:6px; cursor:pointer; font-family:sans-serif; font-weight:bold; }
     @media print { body { background:#fff; padding:0; } .ticket { box-shadow:none; width:100%; } .no-print { display:none; } }
   </style></head><body><div class="ticket">
-    <div class="ws-head"><div class="ws-logo">WS</div><div class="ws-sub">TICKET CUISINE • ${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'À ENCAISSER EN ESPÈCES' : 'COMMANDE PAYÉE'}</div></div>
-    <div class="order-box"><div class="order-num">${escapeHtml(order.orderNumber)}</div><div><strong>${escapeHtml(order.restaurantName)}</strong></div>${order.fulfillmentType === 'pickup' ? '<div style="margin-top:6px;background:#000;color:#fff;padding:4px;font-weight:900;font-size:13px;">CLICK &amp; COLLECT — SUR PLACE</div>' : ''}</div>
+    <div class="ws-head"><div class="ws-logo">WS</div><div class="ws-sub">TICKET CUISINE • ${escapeHtml(order.restaurantName)}</div></div>
+    <div class="order-box">
+      <div class="order-num">${escapeHtml(order.orderNumber)}</div>
+      <div class="mode-pill">${order.fulfillmentType === 'pickup' ? 'CLICK &amp; COLLECT — SUR PLACE' : 'LIVRAISON WS DRIVER'}</div>
+    </div>
+    <div class="pay-banner">${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'À ENCAISSER EN ESPÈCES : ' + order.total.toFixed(2) + ' €' : 'COMMANDE PAYÉE EN LIGNE (' + escapeHtml(String(order.paymentMethod || '').toUpperCase()) + ')'}</div>
     ${order.scheduledFor ? `<div class="sched">PLANIFIÉE : ${escapeHtml(new Date(order.scheduledFor).toLocaleString('fr-FR'))}</div>` : ''}
     <div class="meta">
       <div><strong>Date :</strong> ${escapeHtml(new Date(order.createdAt).toLocaleString('fr-FR'))}</div>
@@ -1821,12 +1879,14 @@ app.get('/ticket/:id', requireRole('admin', 'driver'), async (req, res) => {
     <table><tbody>${itemsHtml}</tbody></table>
     <div class="totals">
       <div class="trow"><span>Sous-total</span><span>${order.subtotal.toFixed(2)} €</span></div>
+      ${order.promoDiscount > 0 ? `<div class="trow"><span>Remise promo</span><span>-${order.promoDiscount.toFixed(2)} €</span></div>` : ''}
+      ${order.loyaltyDiscount > 0 ? `<div class="trow"><span>Remise fidélité</span><span>-${order.loyaltyDiscount.toFixed(2)} €</span></div>` : ''}
       <div class="trow"><span>Livraison</span><span>${order.deliveryFee.toFixed(2)} €</span></div>
-      <div class="trow big"><span>${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'À ENCAISSER (ESPÈCES)' : 'TOTAL PAYÉ'}</span><span>${order.total.toFixed(2)} €</span></div>
+      <div class="trow big"><span>${order.paymentStatus === 'CASH_ON_DELIVERY' ? 'À ENCAISSER' : 'TOTAL PAYÉ'}</span><span>${order.total.toFixed(2)} €</span></div>
     </div>
     <div class="qr-box">
       <img src="${enriched.ticketQrDataUrl}" alt="QR Livreur" />
-      <div class="qr-note">LIVREUR : SCANNER CE QR CODE<br/>POUR DÉMARRER LA LIVRAISON + GPS</div>
+      <div class="qr-note">WS DRIVER : SCANNER CE QR CODE<br/>POUR DÉMARRER LA LIVRAISON + GPS</div>
     </div>
     <div class="no-print"><button class="btn" onclick="window.print()">Imprimer ce ticket</button></div>
   </div>${autoprint ? '<script>window.onload=()=>setTimeout(()=>window.print(),300);</script>' : ''}</body></html>`);
@@ -1871,10 +1931,31 @@ app.get('/invoice/:id', requireAuth, async (req, res) => {
   </div></body></html>`);
 });
 
-// --- APPLICATION UNIQUE UNIFIÉE (SPA) ---
-app.get('*', (req, res) => {
-  res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
-});
+// --- 3 APPLICATIONS WS DISTINCTES (WS Client /, WS Manager /manager, WS Driver /driver) ---
+const INDEX_HTML_PATH = path.join(__dirname, '..', 'public', 'index.html');
+function sendAppShell(res, appMode) {
+  let html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  if (appMode === 'manager') {
+    html = html
+      .replace('<title>Original’s V2 — Commande directe WS</title>', '<title>WS Manager — Gestion Restaurant</title>')
+      .replace('href="/manifest.json"', 'href="/manifest-manager.json"')
+      .replace('<body>', '<body data-ws-app="manager">');
+  } else if (appMode === 'driver') {
+    html = html
+      .replace('<title>Original’s V2 — Commande directe WS</title>', '<title>WS Driver — Livreur GPS</title>')
+      .replace('href="/manifest.json"', 'href="/manifest-driver.json"')
+      .replace('<body>', '<body data-ws-app="driver">');
+  } else {
+    html = html.replace('<body>', '<body data-ws-app="client">');
+  }
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.send(html);
+}
+
+app.get(['/manager', '/manager/*'], (req, res) => sendAppShell(res, 'manager'));
+app.get(['/driver', '/driver/*'], (req, res) => sendAppShell(res, 'driver'));
+app.get('*', (req, res) => sendAppShell(res, 'client'));
 
 // --- SURVEILLANCE AUTOMATIQUE (verrou anti-chevauchement) ---
 let cronRunning = false;
