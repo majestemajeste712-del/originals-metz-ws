@@ -11,6 +11,7 @@ const security = require('./security');
 const notifier = require('./notifier');
 const v2Catalog = require('./v2Catalog');
 const dispatchEngine = require('./dispatchEngine');
+const inventory = require('./inventory');
 
 const app = express();
 const DEFAULT_PORT = Number(process.env.PORT) || 3200;
@@ -280,6 +281,9 @@ async function dispatchOrderToKitchen(order, baseUrl) {
   const store = await db.getStore();
   const driverScanUrl = `${baseUrl}/?ticket=${order.ticketQrToken}`;
   let printResult = { printed: false };
+  if (order.status === 'PREPARING') {
+    inventory.deductStockForOrder(order).catch(() => {});
+  }
   // N'imprime JAMAIS avant acceptation manuelle (status === 'PREPARING')
   if (order.status === 'PREPARING' && store.printer?.autoPrint) {
     printResult = await printer.printKitchenTicket(order, driverScanUrl);
@@ -1456,6 +1460,7 @@ app.post('/api/admin/orders/accept-all', requirePerm('canManageOrders'), async (
       const acc = await db.acceptOrderAtomic(order.id, targetStatus, new Date(targetDue).toISOString());
       if (!acc) continue;
       accepted++;
+      if (acc.status === 'PREPARING') inventory.deductStockForOrder(acc).catch(() => {});
       if (acc.status === 'PREPARING' && store.printer?.autoPrint) {
         printer.printKitchenTicket(acc, `${baseUrl}/?ticket=${acc.ticketQrToken}`).catch(() => {});
       }
@@ -1529,6 +1534,7 @@ app.post('/api/admin/orders/:id/accept', requirePerm('canManageOrders'), async (
 
   const accepted = await db.acceptOrderAtomic(order.id, targetStatus, new Date(targetDue).toISOString());
   if (!accepted) return res.status(400).json({ error: 'Impossible d’accepter cette commande.' });
+  if (accepted.status === 'PREPARING') inventory.deductStockForOrder(accepted).catch(() => {});
 
   let printResult = { printed: false };
   if (accepted.status === 'PREPARING' && store.printer?.autoPrint) {
@@ -1668,6 +1674,79 @@ app.post('/api/admin/orders/:id/cancel-decision', requirePerm('canManageOrders')
     realtime.emit('driver', 'order_updated', { order: updated });
     await emitFleetSnapshot();
     res.json({ order: updated, refund });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ==================== GESTION STOCKS, ACHATS, DLC, RECETTES, PERTES & RENTABILITÉ (WS MANAGER) ====================
+app.get('/api/admin/inventory/overview', requireRole('admin'), async (req, res) => {
+  try {
+    const period = String(req.query.period || '30');
+    res.json(await inventory.getInventoryOverview(period));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/inventory/items', requireRole('admin'), async (req, res) => {
+  try {
+    const item = await inventory.upsertInventoryItem(req.body || {});
+    res.status(201).json({ item, overview: await inventory.getInventoryOverview(req.body?.period || '30') });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/admin/inventory/items/:id', requireRole('admin'), async (req, res) => {
+  try {
+    await inventory.deleteInventoryItem(req.params.id);
+    res.json({ deleted: true, overview: await inventory.getInventoryOverview(req.query.period || '30') });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/inventory/purchases', requireRole('admin'), async (req, res) => {
+  try {
+    const result = await inventory.recordPurchase(req.body || {});
+    res.status(201).json({ result, overview: await inventory.getInventoryOverview(req.body?.period || '30') });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/admin/inventory/purchases/:id', requireRole('admin'), async (req, res) => {
+  try {
+    await inventory.deletePurchase(req.params.id);
+    res.json({ deleted: true, overview: await inventory.getInventoryOverview(req.query.period || '30') });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/inventory/losses', requireRole('admin'), async (req, res) => {
+  try {
+    const result = await inventory.recordLoss(req.body || {});
+    res.status(201).json({ result, overview: await inventory.getInventoryOverview(req.body?.period || '30') });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/inventory/audit', requireRole('admin'), async (req, res) => {
+  try {
+    const result = await inventory.auditInventoryStock(req.body?.itemId, req.body?.actualQty, req.body?.notes);
+    res.json({ result, overview: await inventory.getInventoryOverview(req.body?.period || '30') });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/admin/inventory/recipes/:menuItemId', requireRole('admin'), async (req, res) => {
+  try {
+    await inventory.setMenuItemRecipe(req.params.menuItemId, req.body?.ingredients || []);
+    res.json({ ok: true, overview: await inventory.getInventoryOverview(req.body?.period || '30') });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
