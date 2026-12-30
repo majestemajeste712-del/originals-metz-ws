@@ -1,0 +1,575 @@
+/* ==========================================================================
+   WS ORIGINAL'S — MASTER DESIGN SYSTEM V3.0 (LUXURY MINIMALIST)
+   3 expériences visuelles cohérentes :
+     • WS Commande (Chaud, appétissant, éditorial façon Uber Eats / Deliveroo)
+     • WS Manager  (SaaS pro : sidebar sombre obsidienne + espace clair épuré)
+     • WS Driver   (Cockpit sombre haute lisibilité façon Uber Driver)
+   ========================================================================== */
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap');
+
+:root {
+  --font-display: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-ui: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+
+  --bg: #FAF8F5;
+  --surface: #FFFFFF;
+  --surface-glass: rgba(250, 248, 245, 0.84);
+  --surface-2: #F3F1ED;
+  --surface-3: #E9E6E0;
+  --ink: #111214;
+  --ink-soft: #3B3F46;
+  --muted: #717680;
+  --border: rgba(17, 18, 20, 0.065);
+  --border-strong: rgba(17, 18, 20, 0.14);
+
+  --brand: #06C167;
+  --brand-hover: #05AD5C;
+  --brand-soft: #EAFBF2;
+  --brand-dark: #048345;
+  --gold: #F59E0B;
+  --gold-soft: #FEF5E4;
+  --danger: #E11D48;
+  --danger-soft: #FFF1F3;
+  --amber: #C2680A;
+  --amber-soft: #FFF7EB;
+  --blue: #2563EB;
+  --blue-soft: #EFF5FF;
+
+  --radius: 20px;
+  --radius-sm: 13px;
+  --shadow-xs: 0 1px 2px rgba(17, 18, 20, 0.03);
+  --shadow: 0 6px 24px rgba(17, 18, 20, 0.048);
+  --shadow-md: 0 14px 36px rgba(17, 18, 20, 0.085);
+  --shadow-lg: 0 28px 64px rgba(17, 18, 20, 0.18);
+  --shadow-brand: 0 10px 24px rgba(6, 193, 103, 0.28);
+}
+
+body.theme-dark {
+  --bg: #0B0D11;
+  --surface: #14171E;
+  --surface-glass: rgba(11, 13, 17, 0.86);
+  --surface-2: #1C2029;
+  --surface-3: #262B36;
+  --ink: #F5F7FA;
+  --ink-soft: #D1D6DF;
+  --muted: #8E95A5;
+  --border: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --brand-soft: rgba(6, 193, 103, 0.14);
+  --brand-dark: #34D399;
+  --danger-soft: rgba(225, 29, 72, 0.16);
+  --amber-soft: rgba(245, 158, 11, 0.15);
+  --gold-soft: rgba(245, 158, 11, 0.16);
+  --blue-soft: rgba(59, 130, 246, 0.16);
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 16px 40px rgba(0, 0, 0, 0.45);
+}
+
+body {
+  font-family: var(--font-ui);
+  background: var(--bg);
+  color: var(--ink);
+  letter-spacing: -0.006em;
+}
+
+h1, h2, h3, h4, .brand-title, .food-title, .kpi-value, .fin-big-num, .calc-big-val, .ord-num, .ord-price, .ws-logo {
+  font-family: var(--font-display);
+}
+
+/* ========== BARRE SUPÉRIEURE GLASS LUXE ========== */
+.topbar {
+  background: var(--surface-glass);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  border-bottom: 1px solid var(--border);
+}
+.topbar-inner {
+  max-width: 1440px;
+  padding: 12px 24px;
+}
+.ws-logo {
+  background: linear-gradient(145deg, #1A1D24 0%, #090A0D 100%);
+  color: #FFFFFF;
+  font-weight: 800;
+  font-size: 13.5px;
+  letter-spacing: 2.2px;
+  padding: 7px 12px;
+  border-radius: 12px;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+body.theme-dark .ws-logo {
+  background: linear-gradient(145deg, #FFFFFF 0%, #E6E8EE 100%);
+  color: #090A0D;
+}
+.brand-title { font-size: 16px; font-weight: 800; letter-spacing: -0.025em; }
+.brand-sub { font-size: 11.5px; color: var(--muted); }
+.v2-tag {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand-dark);
+}
+.icon-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+}
+
+/* ========== BOUTONS TACTILES PREMIUM ========== */
+.btn {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 13px;
+  padding: 10px 17px;
+  border-radius: 13px;
+  letter-spacing: -0.01em;
+  transition: transform .14s cubic-bezier(.22,.68,0,1), background .16s, box-shadow .18s, opacity .15s;
+}
+.btn:hover:not(:disabled) { transform: translateY(-1px); }
+.btn:active:not(:disabled) { transform: scale(0.975); }
+.btn-brand {
+  background: linear-gradient(180deg, #07CD6E 0%, #05B45F 100%);
+  color: #032215;
+  box-shadow: 0 6px 18px rgba(6, 193, 103, 0.26);
+}
+.btn-brand:hover:not(:disabled) {
+  background: linear-gradient(180deg, #08D874 0%, #06BE65 100%);
+  box-shadow: 0 10px 24px rgba(6, 193, 103, 0.34);
+  filter: none;
+}
+.btn-ink {
+  background: linear-gradient(180deg, #1E2128 0%, #101216 100%);
+  color: #FFFFFF;
+  box-shadow: 0 5px 14px rgba(16, 18, 22, 0.18);
+}
+body.theme-dark .btn-ink {
+  background: #FFFFFF;
+  color: #0B0D11;
+}
+.btn-soft {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-xs);
+}
+.btn-soft:hover:not(:disabled) { background: var(--surface-2); border-color: var(--border-strong); }
+.btn-sm { padding: 7.5px 12px; font-size: 12px; border-radius: 10px; }
+
+/* ========== WS COMMANDE : HERO CINÉMATIQUE & CARTES APPÉTISSANTES ========== */
+.fulfill-bar {
+  max-width: 1180px;
+  margin: 18px auto 0;
+  padding: 0 22px;
+}
+.fulfill-switch {
+  background: var(--surface);
+  padding: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-xs);
+}
+.fulfill-switch button {
+  font-family: var(--font-display);
+  padding: 9px 20px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.fulfill-switch button.active {
+  background: var(--ink);
+  color: var(--surface);
+  box-shadow: 0 4px 12px rgba(17, 18, 20, 0.16);
+}
+.zone-strip {
+  font-size: 12.5px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 7px 14px;
+  border-radius: 999px;
+  box-shadow: var(--shadow-xs);
+}
+
+.hero-wrap {
+  max-width: 1180px;
+  margin: 16px auto 0;
+  padding: 0 22px;
+}
+.hero-card {
+  height: 295px;
+  border-radius: 28px;
+  box-shadow: 0 22px 50px rgba(17, 18, 20, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.hero-overlay {
+  background: linear-gradient(180deg, rgba(10,12,16,0.22) 0%, rgba(10,12,16,0.28) 42%, rgba(10,12,16,0.88) 100%);
+  padding: 24px 28px;
+}
+.hero-bottom h1 {
+  font-size: 38px;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 1.08;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.35);
+}
+.hero-meta {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.9);
+  margin-top: 7px;
+}
+.pill {
+  padding: 6px 13px;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.pill-glass {
+  background: rgba(16, 18, 24, 0.48);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+.pill-open { background: #DCFCE7; color: #14532D; }
+
+/* Recherche + Catégories flottantes */
+.container { padding: 20px 22px; }
+.search-bar { margin-bottom: 16px; }
+.search-input {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 14px 20px 14px 48px;
+  font-size: 14.5px;
+  box-shadow: var(--shadow);
+}
+.search-input:focus {
+  border-color: var(--ink);
+  box-shadow: 0 8px 28px rgba(17, 18, 20, 0.08), 0 0 0 3px rgba(17, 18, 20, 0.06);
+}
+.search-icon { left: 18px; }
+
+.cats {
+  gap: 8px;
+  padding: 4px 0 18px;
+}
+.cat-pill {
+  font-family: var(--font-display);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 9px 18px;
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: var(--shadow-xs);
+  transition: all .18s ease;
+}
+.cat-pill:hover { transform: translateY(-1px); border-color: var(--border-strong); }
+.cat-pill.active {
+  background: var(--ink);
+  color: var(--surface);
+  border-color: var(--ink);
+  box-shadow: 0 6px 16px rgba(17, 18, 20, 0.18);
+}
+
+.section-head {
+  margin: 28px 0 15px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.section-head h2 {
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+
+/* Cartes Produits : appétissantes, propres, zéro bordure rigide */
+.menu-grid {
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 16px;
+}
+.food-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  min-height: 146px;
+  box-shadow: var(--shadow);
+  transition: transform .22s cubic-bezier(.22,.68,0,1), box-shadow .22s ease, border-color .22s ease;
+}
+.food-card:hover {
+  transform: translateY(-4px);
+  box-shadow: var(--shadow-md);
+  border-color: var(--border-strong);
+}
+.food-body { padding: 16px 18px; }
+.food-title {
+  font-size: 15.5px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.food-price {
+  display: inline-block;
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 800;
+  margin-top: 9px;
+  color: var(--ink);
+}
+.food-desc {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-top: 6px;
+  line-height: 1.5;
+}
+.badge-pop {
+  background: var(--gold-soft);
+  color: #B45309;
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+.badge-menu {
+  background: var(--brand-soft);
+  color: var(--brand-dark);
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+.food-media {
+  width: 146px;
+  min-width: 146px;
+  margin: 8px 8px 8px 0;
+  border-radius: 16px;
+  background: var(--surface-2);
+}
+.food-card:hover .food-media img { transform: scale(1.07); }
+.fab-add {
+  bottom: 8px;
+  right: 8px;
+  width: 36px;
+  height: 36px;
+  background: rgba(255, 255, 255, 0.96);
+  color: #111214;
+  border: none;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
+}
+.food-card:hover .fab-add {
+  background: var(--brand);
+  color: #032215;
+  transform: scale(1.09);
+}
+
+/* Panier Desktop Luxe */
+@media (min-width: 1100px) {
+  .desktop-cart {
+    top: 84px;
+    right: 22px;
+    width: 368px;
+    border-radius: 24px;
+    padding: 22px;
+    border: 1px solid var(--border);
+    box-shadow: 0 18px 48px rgba(17, 18, 20, 0.08);
+  }
+  #viewClient { padding-right: 408px; }
+  .menu-grid { grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); }
+}
+
+/* ========== WS MANAGER : VRAI SAAS PRO (SIDEBAR OBSIDIENNE + ESPACE CLAIR) ========== */
+body[data-ws-app="manager"],
+body:has(#viewAdmin[style*="display: block"]) {
+  --bg: #F4F5F7;
+}
+body.theme-dark[data-ws-app="manager"] {
+  --bg: #0B0D11;
+}
+
+.admin-header-bar {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 14px 20px;
+  box-shadow: var(--shadow);
+}
+.kpi-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 18px 20px;
+  box-shadow: var(--shadow);
+}
+.kpi-card.accent {
+  background: linear-gradient(135deg, #101319 0%, #162B22 100%);
+  color: #FFFFFF;
+  border-color: transparent;
+  box-shadow: 0 14px 32px rgba(16, 19, 25, 0.18);
+}
+.kpi-card.accent .kpi-label,
+.kpi-card.accent .kpi-sub { color: rgba(255, 255, 255, 0.72); }
+.kpi-card.accent .kpi-value { color: #34D399 !important; }
+.kpi-value { font-size: 27px; font-weight: 800; letter-spacing: -0.035em; }
+
+/* Sidebar sombre obsidienne élégante sur PC (façon Linear / Uber Manager) */
+@media (min-width: 961px) {
+  .admin-sidebar {
+    background: #101217;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 22px;
+    padding: 14px 12px;
+    box-shadow: 0 18px 42px rgba(16, 18, 23, 0.16);
+  }
+  .admin-nav-group-label {
+    color: rgba(255, 255, 255, 0.42);
+    font-weight: 700;
+    padding: 8px 12px 5px;
+  }
+  .admin-sidebar .tab-btn {
+    color: rgba(255, 255, 255, 0.74);
+    border-radius: 12px;
+    padding: 10px 12px;
+  }
+  .admin-sidebar .tab-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: #FFFFFF;
+  }
+  .admin-sidebar .tab-btn.active {
+    background: #FFFFFF;
+    color: #0D0F14;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
+  }
+  .admin-sidebar .tab-count {
+    background: rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.85);
+  }
+  .admin-sidebar .tab-btn.active .tab-count {
+    background: #101217;
+    color: #FFFFFF;
+  }
+}
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  padding: 22px;
+  box-shadow: var(--shadow);
+}
+.dash-col {
+  border-radius: 22px;
+  padding: 16px;
+  box-shadow: var(--shadow);
+}
+.dash-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 14px 15px;
+  box-shadow: var(--shadow-xs);
+}
+
+/* ========== WS DRIVER : COCKPIT SOMBRE UBER DRIVER ========== */
+body[data-ws-app="driver"] {
+  --bg: #0A0C10;
+  --surface: #131720;
+  --surface-glass: rgba(10, 12, 16, 0.9);
+  --surface-2: #1B202C;
+  --surface-3: #252C3B;
+  --ink: #F8FAFC;
+  --ink-soft: #CBD5E1;
+  --muted: #8B95A9;
+  --border: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --brand-soft: rgba(6, 193, 103, 0.16);
+  --brand-dark: #34D399;
+  --blue-soft: rgba(59, 130, 246, 0.18);
+  --amber-soft: rgba(245, 158, 11, 0.18);
+  --danger-soft: rgba(225, 29, 72, 0.18);
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+body[data-ws-app="driver"] .ws-logo {
+  background: var(--brand);
+  color: #032215;
+}
+body[data-ws-app="driver"] .app-gate-card {
+  background: #131720;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+body[data-ws-app="driver"] #drvFleetGpsBtn {
+  box-shadow: 0 8px 26px rgba(6, 193, 103, 0.38);
+}
+
+/* ========== MODALS, FORMULAIRES & DRAWER RAFFINÉS ========== */
+.modal {
+  border-radius: 26px;
+  padding: 26px;
+  box-shadow: var(--shadow-lg);
+}
+.side-drawer {
+  border-radius: 0 24px 24px 0;
+}
+input[type="text"], input[type="tel"], input[type="password"], input[type="number"], input[type="datetime-local"], input[type="date"], textarea, select {
+  border-radius: 13px;
+  padding: 11px 14px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  font-size: 13.5px;
+}
+input:focus, textarea:focus, select:focus {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 3px rgba(17, 18, 20, 0.08);
+}
+.seg {
+  border-radius: 13px;
+  padding: 4px;
+  background: var(--surface-2);
+}
+.seg button {
+  font-family: var(--font-display);
+  font-weight: 700;
+  border-radius: 10px;
+}
+
+/* Écran de connexion dédié (Manager / Driver) avec fond subtil élégant */
+.app-gate {
+  background: radial-gradient(circle at 20% 15%, rgba(6, 193, 103, 0.12), transparent 45%),
+              radial-gradient(circle at 85% 80%, rgba(37, 99, 235, 0.08), transparent 45%);
+}
+.app-gate-card {
+  border-radius: 28px;
+  padding: 34px 30px;
+  box-shadow: 0 24px 64px rgba(17, 18, 20, 0.12);
+}
+
+/* ========== MOBILE POLISH (TÉLÉPHONE) ========== */
+@media (max-width: 760px) {
+  .topbar-inner { padding: 10px 14px; }
+  .fulfill-bar { padding: 0 14px; margin-top: 12px; }
+  .zone-strip { width: 100%; text-align: center; font-size: 12px; }
+  .hero-wrap { padding: 0 14px; }
+  .hero-card { height: 215px; border-radius: 22px; }
+  .hero-overlay { padding: 16px 18px; }
+  .hero-bottom h1 { font-size: 26px; }
+  .container { padding: 14px; }
+  .food-card { border-radius: 18px; min-height: 126px; }
+  .food-body { padding: 13px 14px; }
+  .food-media { width: 118px; min-width: 118px; margin: 7px 7px 7px 0; border-radius: 13px; }
+  .bottom-nav {
+    background: var(--surface-glass);
+    border-top: 1px solid var(--border);
+  }
+  .cart-float {
+    border-radius: 18px;
+    background: #101217;
+    color: #FFFFFF;
+    padding: 13px 16px;
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.3);
+  }
+}
