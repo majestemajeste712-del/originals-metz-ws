@@ -352,6 +352,17 @@
   }
 
   function syncAppGate() {
+    const isAdminNow = hasAdminAccess(user);
+    const isDriverNow = !isAdminNow && hasDriverAccess(user);
+    document.body.classList.toggle('is-admin-shell', isAdminNow);
+    document.body.classList.toggle('is-driver-shell', isDriverNow || APP_MODE === 'driver');
+    if (isAdminNow) {
+      const sb = document.querySelector('#viewAdmin .admin-sidebar');
+      if (sb && !sb.querySelector('.sb-brand-head')) {
+        sb.insertAdjacentHTML('afterbegin',
+          `<div class="sb-brand-head"><div class="ws-logo">WS</div><div><div class="sb-brand-title">WS Manager</div><div class="sb-brand-sub">Original’s Metz</div></div></div>`);
+      }
+    }
     const gate = $('appGateScreen');
     if (!gate) return;
     const needManager = APP_MODE === 'manager' && !hasAdminAccess(user);
