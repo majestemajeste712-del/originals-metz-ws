@@ -686,3 +686,165 @@
   wrapUE('renderCartFloat', ensureUberTopControls);
   wrapUE('renderMenu', renderUberFeedSections);
 })();
+
+
+// ==================== V3.3 : CARTE DE FIDÉLITÉ APPLE WALLET AVEC CODE-BARRES CODE-128 SCANNABLE ====================
+(function () {
+  const $ = id => document.getElementById(id);
+
+  // Table officielle Code-128B (scannable par n'importe quelle douchette caisse 1D ou caméra)
+  const C128 = [
+    '212222','222122','222221','121223','121322','131222','122213','122312','132212','221213',
+    '221312','231212','112232','122132','122231','113222','123122','123221','223211','221132',
+    '221231','213212','223112','312131','311222','321122','321221','312212','322112','322211',
+    '212123','212321','232121','111323','131123','131321','112313','132113','132311','211313',
+    '231113','231311','112133','112331','132131','113123','113321','133121','313121','211331',
+    '231131','213113','213311','213131','311123','311321','331121','312113','312311','332111',
+    '314111','221411','431111','111224','111422','121124','121421','141122','141221','112214',
+    '112412','122114','122411','142112','142211','241211','221114','413111','241112','134111',
+    '111242','121142','121241','114212','124112','124211','411212','421112','421211','212141',
+    '214121','412121','111143','111341','131141','114113','114311','411113','411311','113141',
+    '114131','311141','411131','211412','211214','211232','2331112'
+  ];
+
+  function buildCode128Svg(text) {
+    const clean = String(text || 'WS0000').replace(/[^\x20-\x7E]/g, '').slice(0, 24) || 'WS0000';
+    const codes = [104]; // Start Code B
+    let checksum = 104;
+    for (let i = 0; i < clean.length; i++) {
+      const v = clean.charCodeAt(i) - 32;
+      codes.push(v);
+      checksum += v * (i + 1);
+    }
+    codes.push(checksum % 103);
+    codes.push(106); // Stop
+
+    const pattern = codes.map(c => C128[c]).join('');
+    let x = 12;
+    let rects = '';
+    for (let i = 0; i < pattern.length; i++) {
+      const w = Number(pattern[i]) * 2;
+      if (i % 2 === 0) rects += `<rect x="${x}" y="6" width="${w}" height="64" fill="#000"/>`;
+      x += w;
+    }
+    const totalW = x + 12;
+    return `<svg viewBox="0 0 ${totalW} 76" width="100%" height="68" preserveAspectRatio="none" role="img" aria-label="Code-barres fidélité ${esc(clean)}">${rects}</svg>`;
+  }
+
+  function getClientCardCode(u) {
+    if (!u) return '';
+    const digits = String(u.phone || '').replace(/\D/g, '');
+    if (digits.length >= 6) return 'WS-' + digits;
+    return 'WS-' + String(u.id || 'CLIENT').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 10);
+  }
+
+  function getLoyaltyTier(pts) {
+    if (pts >= 1000) return { name: 'VIP PLATINE', color: '#34D399' };
+    if (pts >= 500) return { name: 'GOLD', color: '#FBBF24' };
+    if (pts >= 200) return { name: 'SILVER', color: '#CBD5E1' };
+    return { name: 'MEMBRE WS', color: '#06C167' };
+  }
+
+  function renderLoyaltyBarcodeCard() {
+    const view = $('viewLoyalty');
+    if (!view) return;
+    let slot = $('wsLoyaltyCardSlot');
+    if (!slot) {
+      slot = document.createElement('div');
+      slot.id = 'wsLoyaltyCardSlot';
+      const hero = view.querySelector('.loyalty-hero');
+      if (hero) hero.after(slot);
+      else view.prepend(slot);
+    }
+
+    if (!user) {
+      slot.innerHTML = `
+        <div class="ws-pass-card guest">
+          <div class="ws-pass-top">
+            <span class="ws-pass-logo">WS PASS</span>
+            <span class="ws-pass-tier">FIDÉLITÉ</span>
+          </div>
+          <div style="margin:14px 0;font-size:14px;opacity:0.9;">Créez votre compte pour obtenir votre <strong>carte fidélité personnelle avec code-barres</strong> à scanner au comptoir ou en livraison.</div>
+          <button type="button" class="btn btn-brand btn-sm" onclick="openAuthModal('register')">Activer ma carte fidélité</button>
+        </div>`;
+      return;
+    }
+
+    const pts = loyalty?.points ?? user?.loyaltyPoints ?? 0;
+    const code = getClientCardCode(user);
+    const tier = getLoyaltyTier(pts);
+    const svg = buildCode128Svg(code);
+
+    slot.innerHTML = `
+      <div class="ws-pass-card">
+        <div class="ws-pass-top">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span class="ws-pass-logo">WS</span>
+            <div>
+              <div style="font-weight:800;font-size:15px;letter-spacing:-0.02em;">Carte Fidélité Original’s</div>
+              <div style="font-size:11.5px;opacity:0.7;">${esc(user.fullName)}</div>
+            </div>
+          </div>
+          <span class="ws-pass-tier" style="color:${tier.color};border-color:${tier.color};">${tier.name}</span>
+        </div>
+
+        <div class="ws-pass-mid">
+          <div>
+            <div style="font-size:10.5px;text-transform:uppercase;letter-spacing:0.08em;opacity:0.65;">Solde actuel</div>
+            <div style="font-family:var(--font-display);font-size:26px;font-weight:800;color:#34D399;">${pts} <span style="font-size:13px;color:#fff;font-weight:600;">pts</span></div>
+          </div>
+          <button type="button" class="btn btn-soft btn-sm" style="background:rgba(255,255,255,0.12);color:#fff;border:1px solid rgba(255,255,255,0.2);" onclick="openFullBarcodePass()">Plein écran caisse</button>
+        </div>
+
+        <div class="ws-pass-barcode" onclick="openFullBarcodePass()" title="Toucher pour agrandir le code-barres">
+          ${svg}
+          <div class="ws-pass-code">${esc(code)}</div>
+        </div>
+      </div>`;
+  }
+
+  window.openFullBarcodePass = function () {
+    if (!user) return;
+    const code = getClientCardCode(user);
+    const pts = loyalty?.points ?? user?.loyaltyPoints ?? 0;
+    let ov = $('barcodeFullModal');
+    if (!ov) {
+      ov = document.createElement('div');
+      ov.id = 'barcodeFullModal';
+      ov.className = 'overlay';
+      ov.onclick = (e) => { if (e.target === ov) ov.classList.remove('open'); };
+      document.body.appendChild(ov);
+    }
+    ov.innerHTML = `
+      <div class="modal" style="max-width:440px;text-align:center;background:#fff;color:#000;">
+        <div class="modal-head"><h3 style="color:#000;">Ma Carte Fidélité WS</h3><button class="close-x" onclick="document.getElementById('barcodeFullModal').classList.remove('open')">&times;</button></div>
+        <div style="font-size:13px;color:#555;margin-bottom:14px;">Présentez ce code-barres au comptoir Original’s Metz</div>
+        <div style="background:#fff;padding:18px 14px;border:2px solid #000;border-radius:16px;">
+          ${buildCode128Svg(code)}
+          <div style="font-family:monospace;font-size:18px;font-weight:800;letter-spacing:3px;margin-top:8px;color:#000;">${esc(code)}</div>
+        </div>
+        <div style="margin-top:14px;font-weight:800;font-size:16px;color:#05944F;">${esc(user.fullName)} • ${pts} points</div>
+      </div>`;
+    ov.classList.add('open');
+  };
+
+  // Brancher sur renderLoyaltyView + permettre le scan du code-barres WS-xxxx dans la recherche Clients de WS Manager
+  const origRenderLoy = window.renderLoyaltyView;
+  if (typeof origRenderLoy === 'function') {
+    window.renderLoyaltyView = function () {
+      const r = origRenderLoy.apply(this, arguments);
+      renderLoyaltyBarcodeCard();
+      return r;
+    };
+  }
+  const origUsersRender = window.renderAdminUsers;
+  if (typeof origUsersRender === 'function') {
+    window.renderAdminUsers = function () {
+      const inp = $('admUsersSearch');
+      if (inp && /^WS-/i.test(inp.value.trim())) {
+        inp.value = inp.value.trim().replace(/^WS-/i, '');
+      }
+      return origUsersRender.apply(this, arguments);
+    };
+  }
+})();
