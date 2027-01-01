@@ -527,3 +527,162 @@
   wrapFn('renderAdminDashboard', renderCancelAlerts);
   wrapFn('renderAdminOrders', renderCancelAlerts);
 })();
+
+
+// ==================== V3.2 : ADAPTATION INTERACTIVE UBER EATS FR (TOPBAR + OFFRES + CARROUSEL POPULAIRES) ====================
+(function () {
+  const $ = id => document.getElementById(id);
+  function wrapUE(name, after) {
+    const orig = window[name];
+    if (typeof orig !== 'function') return;
+    window[name] = function (...args) {
+      const r = orig.apply(this, args);
+      const go = () => { try { after && after.apply(this, args); } catch {} };
+      if (r && typeof r.then === 'function') return r.then(v => { go(); return v; });
+      go();
+      return r;
+    };
+  }
+
+  function ensureUberTopControls() {
+    if (hasAdminAccess(user) || hasDriverAccess(user)) {
+      $('ueTopControls')?.remove();
+      return;
+    }
+    const inner = document.querySelector('.topbar-inner');
+    const nav = $('navActions');
+    if (!inner || !nav) return;
+
+    let ctrl = $('ueTopControls');
+    if (!ctrl) {
+      ctrl = document.createElement('div');
+      ctrl.id = 'ueTopControls';
+      ctrl.className = 'ue-top-controls';
+      ctrl.innerHTML = `
+        <div class="ue-mode-pill">
+          <button type="button" id="ueDelivBtn" class="active" onclick="setFulfillmentType('delivery')">Livraison</button>
+          <button type="button" id="uePickupBtn" onclick="setFulfillmentType('pickup')">À emporter</button>
+        </div>
+        <button type="button" id="ueAddrPill" class="ue-addr-pill" onclick="openAuthModal()" title="Adresse de livraison">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+          <span id="ueAddrText">Metz • Maintenant</span>
+        </button>
+        <div class="ue-top-search">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="ueTopSearchInput" type="text" placeholder="Rechercher dans WS Original’s…" oninput="syncUberSearch(this.value)" />
+        </div>`;
+      inner.insertBefore(ctrl, nav);
+    }
+
+    const isPick = fulfillmentType === 'pickup';
+    $('ueDelivBtn')?.classList.toggle('active', !isPick);
+    $('uePickupBtn')?.classList.toggle('active', isPick);
+    if ($('uePickupBtn')) $('uePickupBtn').style.display = store?.clickAndCollectEnabled === false ? 'none' : 'inline-block';
+    const addrTxt = $('ueAddrText');
+    if (addrTxt) {
+      addrTxt.textContent = isPick
+        ? 'Retrait • 55 Av. de Thionville'
+        : (user?.address ? user.address.split(',')[0] + ' • Maintenant' : 'Metz • Maintenant');
+    }
+
+    // Pill Panier noir Uber Eats dans la topbar
+    if (!nav.querySelector('.ue-cart-pill')) {
+      const cnt = cart.reduce((s, i) => s + i.qty, 0);
+      nav.insertAdjacentHTML('beforeend',
+        `<button type="button" id="ueCartPill" class="btn btn-sm ue-cart-pill" onclick="openCheckoutModal()">Panier • <span id="ueCartCnt">${cnt}</span></button>`);
+    } else {
+      const c = $('ueCartCnt');
+      if (c) c.textContent = cart.reduce((s, i) => s + i.qty, 0);
+    }
+  }
+
+  window.syncUberSearch = function (val) {
+    const main = $('searchInput');
+    if (main) main.value = val;
+    renderMenu();
+  };
+
+  function renderUberFeedSections() {
+    if (hasAdminAccess(user) || hasDriverAccess(user)) return;
+    const mc = $('menuContainer');
+    if (!mc || !Array.isArray(menu) || !menu.length) return;
+    const q = ($('searchInput')?.value || '').trim();
+    const showExtras = !q && activeCat === 'Tout';
+
+    // 1. Bandeau 3 cartes promo façon Uber Eats Feed
+    let promoRow = $('uePromosRow');
+    if (!promoRow) {
+      promoRow = document.createElement('div');
+      promoRow.id = 'uePromosRow';
+      promoRow.className = 'ue-promos-row';
+      mc.parentNode.insertBefore(promoRow, mc);
+    }
+    if (showExtras) {
+      promoRow.style.display = '';
+      promoRow.innerHTML = `
+        <div class="ue-promo-card green" onclick="navigator.clipboard?.writeText('BIENVENUE10');showToast('Code BIENVENUE10 copié !')">
+          <div>
+            <div class="ue-promo-title">−10 % sur votre commande</div>
+            <div class="ue-promo-sub">Avec le code promo BIENVENUE10</div>
+          </div>
+          <span class="ue-promo-cta">Copier le code →</span>
+        </div>
+        <div class="ue-promo-card dark" onclick="setFulfillmentType('pickup');showToast('Mode À emporter (0 €) activé.')">
+          <div>
+            <div class="ue-promo-title">Click &amp; Collect à 0 €</div>
+            <div class="ue-promo-sub">Prêt en ~15 min au 55 Av. de Thionville</div>
+          </div>
+          <span class="ue-promo-cta">Commander à emporter →</span>
+        </div>
+        <div class="ue-promo-card cream" onclick="openClientSubTab('loyalty')">
+          <div>
+            <div class="ue-promo-title">Gagnez 10 pts par euro</div>
+            <div class="ue-promo-sub">Cumulez des points et débloquez des burgers offerts</div>
+          </div>
+          <span class="ue-promo-cta">Voir mes points →</span>
+        </div>`;
+    } else {
+      promoRow.style.display = 'none';
+    }
+
+    // 2. Carrousel horizontal "Les plus commandés" (cartes photo 16:10 style Uber Eats Feed)
+    let popSec = $('uePopSection');
+    if (!popSec) {
+      popSec = document.createElement('section');
+      popSec.id = 'uePopSection';
+      popSec.className = 'ue-pop-section';
+      mc.parentNode.insertBefore(popSec, mc);
+    }
+    const pops = menu.filter(m => m.popular && m.available).slice(0, 10);
+    if (showExtras && pops.length) {
+      popSec.style.display = 'block';
+      popSec.innerHTML = `
+        <div class="ue-pop-head">
+          <h2>Les plus commandés</h2>
+          <span style="font-size:12.5px;color:var(--muted);font-weight:600;">Favoris à Metz</span>
+        </div>
+        <div class="ue-pop-rail">
+          ${pops.map(m => `
+            <div class="ue-feed-card" onclick="openProductModal('${m.id}')">
+              <div class="ue-feed-img">
+                <img src="${m.img}" alt="${esc(m.name)}" loading="lazy" />
+                <span class="ue-feed-badge">Populaire</span>
+                <div class="ue-feed-add">+</div>
+              </div>
+              <div class="ue-feed-title">${esc(m.name)}</div>
+              <div class="ue-feed-meta">
+                <strong>${euro(m.price)}</strong>
+                <span>${esc(m.category)}</span>
+              </div>
+            </div>`).join('')}
+        </div>`;
+    } else {
+      popSec.style.display = 'none';
+    }
+  }
+
+  wrapUE('renderNavbar', ensureUberTopControls);
+  wrapUE('setFulfillmentType', ensureUberTopControls);
+  wrapUE('renderCartFloat', ensureUberTopControls);
+  wrapUE('renderMenu', renderUberFeedSections);
+})();
