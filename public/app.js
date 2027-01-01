@@ -928,6 +928,11 @@ async function routeByRoleAndUrl() {
   }
 
   if (ws === 'admin') {
+    if (!hasAdminAccess(user)) {
+      hideAllViews();
+      if (typeof window.syncAppGate === 'function') window.syncAppGate();
+      return;
+    }
     hideAllViews();
     document.getElementById('viewAdmin').style.display = 'block';
     await loadAdminState();
@@ -936,6 +941,11 @@ async function routeByRoleAndUrl() {
   }
 
   if (ws === 'driver') {
+    if (!(user && !hasAdminAccess(user) && hasDriverAccess(user))) {
+      hideAllViews();
+      if (typeof window.syncAppGate === 'function') window.syncAppGate();
+      return;
+    }
     hideAllViews();
     document.getElementById('viewDriver').style.display = 'block';
     connectRoleSSE('driver');
@@ -947,7 +957,8 @@ async function routeByRoleAndUrl() {
 }
 
 function goHome() {
-  history.replaceState({}, '', '/');
+  const homePath = WS_APP_MODE === 'manager' ? '/manager' : (WS_APP_MODE === 'driver' ? '/driver' : '/');
+  history.replaceState({}, '', homePath);
   if (orderSSE) { orderSSE.close(); orderSSE = null; }
   const ws = getEffectiveWorkspace();
   if (ws === 'admin') { renderNavbar(); routeByRoleAndUrl(); return; }
