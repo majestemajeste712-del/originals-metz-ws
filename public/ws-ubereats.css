@@ -3,7 +3,7 @@
    S'applique uniquement à la boutique client (WS Manager & WS Driver gardent leur shell dédié)
    ========================================================================== */
 
-body:not(.is-admin-shell):not(.is-driver-shell):not(.theme-dark):not(.theme-contrast) {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell):not(.theme-dark):not(.theme-contrast) {
   --bg: #FFFFFF;
   --surface: #FFFFFF;
   --surface-glass: rgba(255, 255, 255, 0.96);
@@ -22,19 +22,19 @@ body:not(.is-admin-shell):not(.is-driver-shell):not(.theme-dark):not(.theme-cont
 }
 
 /* ---------- 1. TOPBAR STYLE UBER EATS (BLANCHE, ÉPURÉE, TOUT SUR 1 LIGNE) ---------- */
-body:not(.is-admin-shell):not(.is-driver-shell) .topbar {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .topbar {
   background: var(--surface);
   backdrop-filter: none;
   border-bottom: 1px solid var(--border);
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .topbar-inner {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .topbar-inner {
   max-width: 1440px;
   min-height: 68px;
   padding: 10px 24px;
   gap: 16px;
   flex-wrap: nowrap;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .icon-btn {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .icon-btn {
   border: none;
   background: transparent;
   box-shadow: none;
@@ -42,22 +42,22 @@ body:not(.is-admin-shell):not(.is-driver-shell) .icon-btn {
   height: 38px;
   border-radius: 50%;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .icon-btn:hover { background: var(--surface-2); }
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .icon-btn:hover { background: var(--surface-2); }
 
-body:not(.is-admin-shell):not(.is-driver-shell) .ws-logo {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .ws-logo {
   display: none; /* Wordmark typographique épuré "WS Original's" façon Uber Eats */
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .brand-title {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .brand-title {
   font-size: 22px;
   font-weight: 800;
   letter-spacing: -0.04em;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .brand-title::before {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .brand-title::before {
   content: 'WS ';
   color: var(--ink);
   margin-right: 4px;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .v2-tag {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .v2-tag {
   background: transparent;
   color: var(--brand);
   font-size: 13px;
@@ -66,7 +66,7 @@ body:not(.is-admin-shell):not(.is-driver-shell) .v2-tag {
   margin-left: 4px;
   letter-spacing: -0.02em;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .brand-sub { display: none; }
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .brand-sub { display: none; }
 
 /* Barre Uber Eats intégrée dans le header PC : Switch Livraison/À emporter + Adresse + Recherche */
 .ue-top-controls {
@@ -78,8 +78,8 @@ body:not(.is-admin-shell):not(.is-driver-shell) .brand-sub { display: none; }
 }
 @media (min-width: 980px) {
   .ue-top-controls { display: flex; }
-  body:not(.is-admin-shell):not(.is-driver-shell) .fulfill-bar { display: none; }
-  body:not(.is-admin-shell):not(.is-driver-shell) #viewClient .search-bar { display: none; }
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .fulfill-bar { display: none; }
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) #viewClient .search-bar { display: none; }
 }
 .ue-mode-pill {
   display: inline-flex;
@@ -163,14 +163,14 @@ body:not(.is-admin-shell):not(.is-driver-shell) .brand-sub { display: none; }
 .ue-cart-pill:hover { opacity: 0.88; }
 
 /* ---------- 2. CATÉGORIES HORIZONTALES STYLE UBER EATS (ICÔNE + SOULIGNEMENT NOIR) ---------- */
-body:not(.is-admin-shell):not(.is-driver-shell) .cats {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .cats {
   display: flex;
   gap: 10px;
   padding: 6px 0 14px;
   margin-bottom: 10px;
   border-bottom: 1px solid var(--border);
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .cat-pill {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .cat-pill {
   background: var(--surface-2);
   border: none;
   border-radius: 999px;
@@ -180,30 +180,30 @@ body:not(.is-admin-shell):not(.is-driver-shell) .cat-pill {
   color: var(--ink);
   box-shadow: none;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .cat-pill:hover { background: var(--surface-3); transform: none; }
-body:not(.is-admin-shell):not(.is-driver-shell) .cat-pill.active {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .cat-pill:hover { background: var(--surface-3); transform: none; }
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .cat-pill.active {
   background: var(--ink);
   color: var(--surface);
   box-shadow: none;
 }
 
 /* ---------- 3. HERO ÉDITORIAL UBER EATS + BANDEAU OFFRES PROMO ---------- */
-body:not(.is-admin-shell):not(.is-driver-shell) .hero-wrap {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .hero-wrap {
   max-width: 1220px;
   margin: 18px auto 0;
   padding: 0 24px;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .hero-card {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .hero-card {
   height: 245px;
   border-radius: 16px;
   box-shadow: none;
   border: none;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .hero-overlay {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .hero-overlay {
   background: linear-gradient(180deg, rgba(0,0,0,0.18) 0%, rgba(0,0,0,0.12) 48%, rgba(0,0,0,0.78) 100%);
   padding: 20px 24px;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .hero-bottom h1 {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .hero-bottom h1 {
   font-size: 34px;
   font-weight: 800;
   letter-spacing: -0.03em;
@@ -343,25 +343,25 @@ body:not(.is-admin-shell):not(.is-driver-shell) .hero-bottom h1 {
 .ue-feed-meta strong { color: var(--ink); font-weight: 700; }
 
 /* ---------- 5. GRILLE MENU STYLE UBER EATS (CARTES PROPRES, ZÉRO SURCHARGE) ---------- */
-body:not(.is-admin-shell):not(.is-driver-shell) .container {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .container {
   max-width: 1220px;
   padding: 16px 24px 28px;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .section-head {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .section-head {
   border-bottom: none;
   margin: 26px 0 14px;
   padding-bottom: 0;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .section-head h2 {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .section-head h2 {
   font-size: 23px;
   font-weight: 800;
   letter-spacing: -0.03em;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .menu-grid {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .menu-grid {
   grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
   gap: 16px;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .food-card {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .food-card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 14px;
@@ -369,71 +369,71 @@ body:not(.is-admin-shell):not(.is-driver-shell) .food-card {
   box-shadow: none;
   transition: border-color .16s ease, box-shadow .16s ease;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .food-card:hover {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .food-card:hover {
   transform: none;
   border-color: var(--ink);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .food-body {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .food-body {
   padding: 16px;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .food-title {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .food-title {
   font-size: 15.5px;
   font-weight: 700;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .food-price {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .food-price {
   font-size: 14.5px;
   font-weight: 600;
   margin-top: 5px;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .food-desc {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .food-desc {
   font-size: 13px;
   color: var(--muted);
   margin-top: 6px;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .food-media {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .food-media {
   width: 144px;
   min-width: 144px;
   margin: 0;
   border-radius: 0 13px 13px 0;
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .fab-add {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .fab-add {
   background: #FFFFFF;
   color: #000000;
   width: 36px;
   height: 36px;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
 }
-body:not(.is-admin-shell):not(.is-driver-shell) .food-card:hover .fab-add {
+body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .food-card:hover .fab-add {
   background: #000000;
   color: #FFFFFF;
 }
 
 /* Panier Desktop sobre façon Uber Eats (CTA Noir pur) */
 @media (min-width: 1100px) {
-  body:not(.is-admin-shell):not(.is-driver-shell) .desktop-cart {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .desktop-cart {
     border-radius: 16px;
     border: 1px solid var(--border-strong);
     box-shadow: 0 8px 28px rgba(0, 0, 0, 0.06);
   }
-  body:not(.is-admin-shell):not(.is-driver-shell) .desktop-cart .btn-brand {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .desktop-cart .btn-brand {
     background: #000000;
     color: #FFFFFF;
     border-radius: 12px;
     box-shadow: none;
   }
-  body:not(.is-admin-shell):not(.is-driver-shell) .desktop-cart .btn-brand:hover:not(:disabled) {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .desktop-cart .btn-brand:hover:not(:disabled) {
     background: #222222;
     box-shadow: none;
   }
 }
 
 @media (max-width: 760px) {
-  body:not(.is-admin-shell):not(.is-driver-shell) .topbar-inner { padding: 10px 14px; }
-  body:not(.is-admin-shell):not(.is-driver-shell) .hero-wrap { padding: 0 14px; }
-  body:not(.is-admin-shell):not(.is-driver-shell) .hero-card { height: 195px; border-radius: 14px; }
-  body:not(.is-admin-shell):not(.is-driver-shell) .container { padding: 12px 14px 24px; }
-  body:not(.is-admin-shell):not(.is-driver-shell) .food-media { width: 120px; min-width: 120px; }
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .topbar-inner { padding: 10px 14px; }
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .hero-wrap { padding: 0 14px; }
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .hero-card { height: 195px; border-radius: 14px; }
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .container { padding: 12px 14px 24px; }
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .food-media { width: 120px; min-width: 120px; }
   .ue-pop-rail { grid-auto-columns: 205px; gap: 12px; }
   .ue-feed-img { height: 132px; }
 }
@@ -582,21 +582,21 @@ body:not(.is-admin-shell):not(.is-driver-shell) .food-card:hover .fab-add {
   body { padding-bottom: 145px; }
 
   /* Header mobile ultra-compact sur 1 seule ligne sans débordement */
-  body:not(.is-admin-shell):not(.is-driver-shell) .topbar-inner {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .topbar-inner {
     min-height: 56px;
     padding: 8px 12px;
     gap: 8px;
     flex-wrap: nowrap;
   }
-  body:not(.is-admin-shell):not(.is-driver-shell) .brand-title {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .brand-title {
     font-size: 18px;
     white-space: nowrap;
   }
-  body:not(.is-admin-shell):not(.is-driver-shell) .nav-group {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .nav-group {
     flex-wrap: nowrap;
     gap: 6px;
   }
-  body:not(.is-admin-shell):not(.is-driver-shell) .nav-group .btn {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .nav-group .btn {
     padding: 7px 11px;
     font-size: 12px;
     border-radius: 999px;
@@ -624,21 +624,21 @@ body:not(.is-admin-shell):not(.is-driver-shell) .food-card:hover .fab-add {
   }
 
   /* Hero mobile propre et net */
-  body:not(.is-admin-shell):not(.is-driver-shell) .hero-wrap {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .hero-wrap {
     padding: 0 14px;
     margin-top: 10px;
   }
-  body:not(.is-admin-shell):not(.is-driver-shell) .hero-card {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .hero-card {
     height: 180px;
     border-radius: 16px;
   }
-  body:not(.is-admin-shell):not(.is-driver-shell) .hero-overlay {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .hero-overlay {
     padding: 14px 16px;
   }
-  body:not(.is-admin-shell):not(.is-driver-shell) .hero-bottom h1 {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .hero-bottom h1 {
     font-size: 24px;
   }
-  body:not(.is-admin-shell):not(.is-driver-shell) .hero-meta {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .hero-meta {
     font-size: 11.5px;
     display: -webkit-box;
     -webkit-line-clamp: 1;
@@ -647,10 +647,10 @@ body:not(.is-admin-shell):not(.is-driver-shell) .food-card:hover .fab-add {
   }
 
   /* Recherche & Catégories collantes façon app native */
-  body:not(.is-admin-shell):not(.is-driver-shell) .search-bar {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .search-bar {
     margin-bottom: 10px;
   }
-  body:not(.is-admin-shell):not(.is-driver-shell) .search-input {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .search-input {
     border-radius: 999px;
     padding: 11px 16px 11px 42px;
     font-size: 14px;
@@ -658,7 +658,7 @@ body:not(.is-admin-shell):not(.is-driver-shell) .food-card:hover .fab-add {
     border-color: transparent;
     box-shadow: none;
   }
-  body:not(.is-admin-shell):not(.is-driver-shell) .cats {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .cats {
     position: sticky;
     top: 56px;
     z-index: 30;
@@ -667,7 +667,7 @@ body:not(.is-admin-shell):not(.is-driver-shell) .food-card:hover .fab-add {
     padding: 8px 14px 10px;
     border-bottom: 1px solid var(--border);
   }
-  body:not(.is-admin-shell):not(.is-driver-shell) .cat-pill {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .cat-pill {
     padding: 8px 15px;
     font-size: 13px;
   }
@@ -682,7 +682,7 @@ body:not(.is-admin-shell):not(.is-driver-shell) .food-card:hover .fab-add {
 
   /* Carrousel Populaires avec snap fluide */
   .ue-pop-head h2,
-  body:not(.is-admin-shell):not(.is-driver-shell) .section-head h2 {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .section-head h2 {
     font-size: 19px;
   }
   .ue-pop-rail {
@@ -703,20 +703,20 @@ body:not(.is-admin-shell):not(.is-driver-shell) .food-card:hover .fab-add {
   .ue-promo-title { font-size: 15px; }
 
   /* Cartes produits tactiles confortables */
-  body:not(.is-admin-shell):not(.is-driver-shell) .menu-grid {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .menu-grid {
     grid-template-columns: 1fr;
     gap: 10px;
   }
-  body:not(.is-admin-shell):not(.is-driver-shell) .food-card {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .food-card {
     min-height: 118px;
     border-radius: 14px;
   }
-  body:not(.is-admin-shell):not(.is-driver-shell) .food-body {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .food-body {
     padding: 12px 13px;
   }
-  body:not(.is-admin-shell):not(.is-driver-shell) .food-title { font-size: 14.5px; }
-  body:not(.is-admin-shell):not(.is-driver-shell) .food-desc { font-size: 12px; }
-  body:not(.is-admin-shell):not(.is-driver-shell) .food-media {
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .food-title { font-size: 14.5px; }
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .food-desc { font-size: 12px; }
+  body[data-ws-app="client"]:not(.is-admin-shell):not(.is-driver-shell) .food-media {
     width: 112px;
     min-width: 112px;
   }

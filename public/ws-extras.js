@@ -352,8 +352,8 @@
   }
 
   function syncAppGate() {
-    const isAdminNow = hasAdminAccess(user);
-    const isDriverNow = !isAdminNow && hasDriverAccess(user);
+    const isAdminNow = APP_MODE === 'manager' && hasAdminAccess(user);
+    const isDriverNow = APP_MODE === 'driver' && Boolean(user && !hasAdminAccess(user) && hasDriverAccess(user));
     document.body.classList.toggle('is-admin-shell', isAdminNow);
     document.body.classList.toggle('is-driver-shell', isDriverNow || APP_MODE === 'driver');
     if (isAdminNow) {
@@ -365,8 +365,8 @@
     }
     const gate = $('appGateScreen');
     if (!gate) return;
-    const needManager = APP_MODE === 'manager' && !hasAdminAccess(user);
-    const needDriver = APP_MODE === 'driver' && !(user && !hasAdminAccess(user) && hasDriverAccess(user));
+    const needManager = APP_MODE === 'manager' && !isAdminNow;
+    const needDriver = APP_MODE === 'driver' && !isDriverNow;
     if (!needManager && !needDriver) {
       gate.style.display = 'none';
       return;
@@ -384,6 +384,7 @@
       ? `Connecté en tant que ${user.fullName} — utilisez un compte ${isMgr ? 'Administrateur' : 'Livreur'}.`
       : '';
   }
+  window.syncAppGate = syncAppGate;
 
   window.doGateLogin = async function () {
     $('gateErr').textContent = '';
@@ -420,17 +421,26 @@
     const titleEl = $('navStoreName');
     const tagEl = $('navRoleTag');
     const nav = $('navActions');
-    if (hasAdminAccess(user) || APP_MODE === 'manager') {
+    if (APP_MODE === 'manager') {
       if (titleEl) titleEl.textContent = 'WS Manager';
       if (tagEl) tagEl.textContent = 'PRO';
-      if (nav && hasAdminAccess(user) && !nav.querySelector('.ws-app-links')) {
-        nav.insertAdjacentHTML('afterbegin',
-          `<a href="/" target="_blank" class="btn btn-ghost btn-sm desk-only ws-app-links">WS Commande</a>
-           <a href="/driver" target="_blank" class="btn btn-ghost btn-sm desk-only ws-app-links">WS Driver</a>`);
+      if (nav) {
+        if (hasAdminAccess(user)) {
+          if (!nav.querySelector('.ws-app-links')) {
+            nav.insertAdjacentHTML('afterbegin',
+              `<a href="/" target="_blank" class="btn btn-ghost btn-sm desk-only ws-app-links">WS Commande</a>
+               <a href="/driver" target="_blank" class="btn btn-ghost btn-sm desk-only ws-app-links">WS Driver</a>`);
+          }
+        } else {
+          nav.innerHTML = `<button class="btn btn-soft btn-sm" onclick="openInstallModal()">Installer WS Manager</button>`;
+        }
       }
-    } else if (hasDriverAccess(user) || APP_MODE === 'driver') {
+    } else if (APP_MODE === 'driver') {
       if (titleEl) titleEl.textContent = 'WS Driver';
       if (tagEl) tagEl.textContent = 'GPS';
+      if (nav && !(user && !hasAdminAccess(user) && hasDriverAccess(user))) {
+        nav.innerHTML = `<button class="btn btn-soft btn-sm" onclick="openInstallModal()">Installer WS Driver</button>`;
+      }
     }
   });
 
@@ -545,8 +555,9 @@
   }
 
   function ensureUberTopControls() {
-    if (hasAdminAccess(user) || hasDriverAccess(user)) {
+    if ((document.body.dataset.wsApp || 'client') !== 'client' || hasAdminAccess(user) || hasDriverAccess(user)) {
       $('ueTopControls')?.remove();
+      $('ueCartPill')?.remove();
       return;
     }
     const inner = document.querySelector('.topbar-inner');
