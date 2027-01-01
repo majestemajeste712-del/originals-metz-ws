@@ -848,3 +848,86 @@
     };
   }
 })();
+
+
+// ==================== V3.4 : CARTE FIDÉLITÉ CODE-BARRES VISIBLE DIRECTEMENT SUR L'ACCUEIL + EXPÉRIENCE MOBILE NATIVE ====================
+(function () {
+  const $ = id => document.getElementById(id);
+
+  function renderHomeLoyaltyBanner() {
+    if (hasAdminAccess(user) || hasDriverAccess(user)) return;
+    const mc = $('menuContainer');
+    if (!mc) return;
+
+    let wrap = $('wsHomeLoyaltyWrap');
+    if (!wrap) {
+      wrap = document.createElement('div');
+      wrap.id = 'wsHomeLoyaltyWrap';
+      const promos = $('uePromosRow');
+      if (promos && promos.parentNode === mc.parentNode) {
+        mc.parentNode.insertBefore(wrap, promos);
+      } else {
+        mc.parentNode.insertBefore(wrap, mc);
+      }
+    }
+
+    const q = ($('searchInput')?.value || '').trim();
+    if (q || activeCat !== 'Tout') {
+      wrap.style.display = 'none';
+      return;
+    }
+    wrap.style.display = 'block';
+
+    if (!user) {
+      wrap.innerHTML = `
+        <div class="ws-home-pass" onclick="openClientSubTab('loyalty')">
+          <div class="ws-home-pass-left">
+            <span class="ws-home-pass-chip">CARTE FIDÉLITÉ WS</span>
+            <div class="ws-home-pass-title">Votre carte avec code-barres</div>
+            <div class="ws-home-pass-sub">10 pts par euro • Burgers &amp; livraisons offerts</div>
+          </div>
+          <button type="button" class="btn btn-brand btn-sm" onclick="event.stopPropagation();openAuthModal('register')">Activer</button>
+        </div>`;
+      return;
+    }
+
+    const pts = loyalty?.points ?? user?.loyaltyPoints ?? 0;
+    const digits = String(user.phone || '').replace(/\D/g, '');
+    const code = digits.length >= 6 ? 'WS-' + digits : 'WS-' + String(user.id || 'CLIENT').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 10);
+
+    wrap.innerHTML = `
+      <div class="ws-home-pass logged" onclick="openFullBarcodePass()">
+        <div class="ws-home-pass-left">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="ws-home-pass-chip">MA CARTE FIDÉLITÉ</span>
+            <span class="ws-home-pass-pts">${pts} pts</span>
+          </div>
+          <div class="ws-home-pass-title">${esc(user.fullName)}</div>
+          <div class="ws-home-pass-sub">${esc(code)} • Toucher pour afficher le code-barres</div>
+        </div>
+        <div class="ws-home-pass-actions">
+          <button type="button" class="ws-mini-bc-btn" onclick="event.stopPropagation();openFullBarcodePass()" aria-label="Afficher le code-barres">
+            <span class="ws-mini-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+            <span>Code-barres</span>
+          </button>
+        </div>
+      </div>`;
+  }
+
+  const origRenderMenu = window.renderMenu;
+  if (typeof origRenderMenu === 'function') {
+    window.renderMenu = function () {
+      const r = origRenderMenu.apply(this, arguments);
+      try { renderHomeLoyaltyBanner(); } catch {}
+      return r;
+    };
+  }
+  const origBootstrap = window.bootstrap;
+  if (typeof origBootstrap === 'function') {
+    window.bootstrap = async function () {
+      const r = await origBootstrap.apply(this, arguments);
+      try { renderHomeLoyaltyBanner(); } catch {}
+      return r;
+    };
+  }
+})();

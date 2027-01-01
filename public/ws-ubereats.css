@@ -498,3 +498,256 @@ body:not(.is-admin-shell):not(.is-driver-shell) .food-card:hover .fab-add {
   color: #000000;
   margin-top: 4px;
 }
+
+
+/* ---------- CARTE FIDÉLITÉ COMPACTE SUR L'ACCUEIL (MOBILE + PC) ---------- */
+.ws-home-pass {
+  background: linear-gradient(135deg, #0D0F14 0%, #14281E 60%, #0D0F14 100%);
+  color: #FFFFFF;
+  border-radius: 18px;
+  padding: 15px 18px;
+  margin: 4px 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  cursor: pointer;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.14);
+  transition: transform .16s ease;
+}
+.ws-home-pass:hover { transform: translateY(-1px); }
+.ws-home-pass-left { min-width: 0; }
+.ws-home-pass-chip {
+  display: inline-block;
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(6, 193, 103, 0.2);
+  color: #34D399;
+}
+.ws-home-pass-pts {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 800;
+  color: #34D399;
+}
+.ws-home-pass-title {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 800;
+  margin-top: 5px;
+  letter-spacing: -0.02em;
+}
+.ws-home-pass-sub {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.72);
+  margin-top: 2px;
+}
+.ws-mini-bc-btn {
+  border: none;
+  background: #FFFFFF;
+  color: #000000;
+  border-radius: 12px;
+  padding: 9px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+.ws-mini-bars {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 20px;
+}
+.ws-mini-bars i {
+  display: block;
+  width: 2px;
+  background: #000;
+}
+.ws-mini-bars i:nth-child(2), .ws-mini-bars i:nth-child(5) { width: 3.5px; }
+.ws-mini-bars i:nth-child(4) { width: 1.5px; }
+
+/* ========== INTERFACE MOBILE NATIVE (TÉLÉPHONE <= 768px) ========== */
+@media (max-width: 768px) {
+  body { padding-bottom: 145px; }
+
+  /* Header mobile ultra-compact sur 1 seule ligne sans débordement */
+  body:not(.is-admin-shell):not(.is-driver-shell) .topbar-inner {
+    min-height: 56px;
+    padding: 8px 12px;
+    gap: 8px;
+    flex-wrap: nowrap;
+  }
+  body:not(.is-admin-shell):not(.is-driver-shell) .brand-title {
+    font-size: 18px;
+    white-space: nowrap;
+  }
+  body:not(.is-admin-shell):not(.is-driver-shell) .nav-group {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+  body:not(.is-admin-shell):not(.is-driver-shell) .nav-group .btn {
+    padding: 7px 11px;
+    font-size: 12px;
+    border-radius: 999px;
+  }
+  #ueCartPill { display: none !important; } /* Sur mobile on utilise la barre panier flottante en bas */
+
+  /* Switch Livraison / Click & Collect plein cadre propre */
+  .fulfill-bar {
+    padding: 0 14px;
+    margin-top: 10px;
+    gap: 8px;
+  }
+  .fulfill-switch {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .fulfill-switch button {
+    padding: 9px 10px;
+    font-size: 13px;
+    text-align: center;
+  }
+  .zone-strip {
+    display: none; /* Trop verbeux sur petit écran, l'info est déjà dans le panier */
+  }
+
+  /* Hero mobile propre et net */
+  body:not(.is-admin-shell):not(.is-driver-shell) .hero-wrap {
+    padding: 0 14px;
+    margin-top: 10px;
+  }
+  body:not(.is-admin-shell):not(.is-driver-shell) .hero-card {
+    height: 180px;
+    border-radius: 16px;
+  }
+  body:not(.is-admin-shell):not(.is-driver-shell) .hero-overlay {
+    padding: 14px 16px;
+  }
+  body:not(.is-admin-shell):not(.is-driver-shell) .hero-bottom h1 {
+    font-size: 24px;
+  }
+  body:not(.is-admin-shell):not(.is-driver-shell) .hero-meta {
+    font-size: 11.5px;
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  /* Recherche & Catégories collantes façon app native */
+  body:not(.is-admin-shell):not(.is-driver-shell) .search-bar {
+    margin-bottom: 10px;
+  }
+  body:not(.is-admin-shell):not(.is-driver-shell) .search-input {
+    border-radius: 999px;
+    padding: 11px 16px 11px 42px;
+    font-size: 14px;
+    background: var(--surface-2);
+    border-color: transparent;
+    box-shadow: none;
+  }
+  body:not(.is-admin-shell):not(.is-driver-shell) .cats {
+    position: sticky;
+    top: 56px;
+    z-index: 30;
+    background: var(--surface);
+    margin: 0 -14px 12px;
+    padding: 8px 14px 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  body:not(.is-admin-shell):not(.is-driver-shell) .cat-pill {
+    padding: 8px 15px;
+    font-size: 13px;
+  }
+
+  /* Carte fidélité compacte mobile */
+  .ws-home-pass {
+    padding: 14px 14px;
+    border-radius: 16px;
+    margin-bottom: 14px;
+  }
+  .ws-home-pass-title { font-size: 15px; }
+
+  /* Carrousel Populaires avec snap fluide */
+  .ue-pop-head h2,
+  body:not(.is-admin-shell):not(.is-driver-shell) .section-head h2 {
+    font-size: 19px;
+  }
+  .ue-pop-rail {
+    grid-auto-columns: 186px;
+    gap: 12px;
+    scroll-snap-type: x mandatory;
+  }
+  .ue-feed-card { scroll-snap-align: start; }
+  .ue-feed-img { height: 122px; border-radius: 13px; }
+  .ue-feed-title { font-size: 14px; }
+
+  /* Offres promo compactes sur mobile */
+  .ue-promo-card {
+    min-width: 235px;
+    padding: 14px 16px;
+    border-radius: 14px;
+  }
+  .ue-promo-title { font-size: 15px; }
+
+  /* Cartes produits tactiles confortables */
+  body:not(.is-admin-shell):not(.is-driver-shell) .menu-grid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  body:not(.is-admin-shell):not(.is-driver-shell) .food-card {
+    min-height: 118px;
+    border-radius: 14px;
+  }
+  body:not(.is-admin-shell):not(.is-driver-shell) .food-body {
+    padding: 12px 13px;
+  }
+  body:not(.is-admin-shell):not(.is-driver-shell) .food-title { font-size: 14.5px; }
+  body:not(.is-admin-shell):not(.is-driver-shell) .food-desc { font-size: 12px; }
+  body:not(.is-admin-shell):not(.is-driver-shell) .food-media {
+    width: 112px;
+    min-width: 112px;
+  }
+
+  /* Modals style Bottom Sheet iOS/Android sur mobile */
+  .overlay {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .modal {
+    max-width: 100%;
+    border-radius: 24px 24px 0 0;
+    max-height: 90vh;
+    padding: 20px 18px calc(22px + env(safe-area-inset-bottom, 0px));
+    border-bottom: none;
+  }
+
+  /* Barre panier flottante + bottom nav alignées proprement */
+  .cart-float {
+    bottom: 72px;
+    left: 12px;
+    right: 12px;
+    padding: 12px 14px;
+    border-radius: 16px;
+  }
+  .bottom-nav {
+    padding: 6px 8px calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+  .bnav-btn { font-size: 10.5px; padding: 6px 2px; }
+
+  /* WS Manager & WS Driver confort tactile mobile */
+  .btn { min-height: 40px; }
+  .btn-sm { min-height: 36px; }
+}
