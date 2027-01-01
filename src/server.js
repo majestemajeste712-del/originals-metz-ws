@@ -2041,14 +2041,19 @@ function sendAppShell(res, appMode) {
     html = html
       .replace('<title>Original’s V2 — Commande directe WS</title>', '<title>WS Manager — Gestion Restaurant</title>')
       .replace('href="/manifest.json"', 'href="/manifest-manager.json"')
+      .replace('href="/images/icon-512.png"', 'href="/images/logo-manager-512.png"')
       .replace('<body>', '<body data-ws-app="manager">');
   } else if (appMode === 'driver') {
     html = html
       .replace('<title>Original’s V2 — Commande directe WS</title>', '<title>WS Driver — Livreur GPS</title>')
       .replace('href="/manifest.json"', 'href="/manifest-driver.json"')
+      .replace('href="/images/icon-512.png"', 'href="/images/logo-driver-512.png"')
       .replace('<body>', '<body data-ws-app="driver">');
   } else {
-    html = html.replace('<body>', '<body data-ws-app="client">');
+    html = html
+      .replace('<title>Original’s V2 — Commande directe WS</title>', '<title>WS — Original’s Metz</title>')
+      .replace('href="/images/icon-512.png"', 'href="/images/logo-ws-512.png"')
+      .replace('<body>', '<body data-ws-app="client">');
   }
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');

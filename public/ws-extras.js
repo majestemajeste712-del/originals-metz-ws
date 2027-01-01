@@ -942,3 +942,149 @@
     };
   }
 })();
+
+
+// ==================== V3.5 : LOGOS SUR MESURE PAR APP + BARRE DE NAVIGATION NATIVE MOBILE POUR WS MANAGER ====================
+(function () {
+  const $ = id => document.getElementById(id);
+  const APP_MODE = document.body?.dataset?.wsApp || 'client';
+  const LOGO_MAP = {
+    client: '/images/logo-ws-192.png',
+    manager: '/images/logo-manager-192.png',
+    driver: '/images/logo-driver-192.png'
+  };
+  const APP_LOGO = LOGO_MAP[APP_MODE] || LOGO_MAP.client;
+
+  function applyCustomAppLogos() {
+    // Remplace les blocs texte .ws-logo par le vrai logo PNG arrondi de l'app active
+    document.querySelectorAll('.topbar .ws-logo, .side-drawer .ws-logo, .app-gate .ws-logo, .sb-brand-head .ws-logo').forEach(el => {
+      if (el.dataset.logoApplied === APP_LOGO) return;
+      el.dataset.logoApplied = APP_LOGO;
+      el.innerHTML = `<img src="${APP_LOGO}" alt="WS" style="width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block;" />`;
+      el.style.padding = '0';
+      el.style.width = el.closest('.app-gate') ? '48px' : '36px';
+      el.style.height = el.closest('.app-gate') ? '48px' : '36px';
+      el.style.overflow = 'hidden';
+      el.style.background = 'transparent';
+    });
+    const instImg = document.querySelector('#installAppModal img');
+    if (instImg) instImg.src = APP_LOGO;
+  }
+
+  // Barre de navigation fixe en bas sur Mobile pour WS Manager (5 onglets ultra-clairs)
+  function ensureManagerMobileNav() {
+    const isAdm = APP_MODE === 'manager' && hasAdminAccess(user);
+    let nav = $('mgrBottomNav');
+    if (!isAdm) {
+      if (nav) nav.style.display = 'none';
+      return;
+    }
+    if (!nav) {
+      nav = document.createElement('nav');
+      nav.id = 'mgrBottomNav';
+      nav.className = 'mgr-bottom-nav';
+      nav.setAttribute('aria-label', 'Navigation WS Manager');
+      nav.innerHTML = `
+        <button id="mbn-dashboard" class="mbn-btn active" onclick="mgrMobileGo('dashboard')">
+          <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>
+          <span>QG</span>
+        </button>
+        <button id="mbn-orders" class="mbn-btn" onclick="mgrMobileGo('orders')">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+          <span>Commandes</span>
+          <span id="mbnOrdDot" class="mbn-dot" style="display:none;">0</span>
+        </button>
+        <button id="mbn-fleet" class="mbn-btn" onclick="mgrMobileGo('fleet')">
+          <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="10" r="3"/><path d="M12 21.7C17.3 17 20 13 20 10a8 8 0 1 0-16 0c0 3 2.7 7 8 11.7z"/></svg>
+          <span>Livreurs</span>
+        </button>
+        <button id="mbn-inventory" class="mbn-btn" onclick="mgrMobileGo('inventory')">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+          <span>Stocks</span>
+        </button>
+        <button id="mbn-more" class="mbn-btn" onclick="openMgrMoreSheet()">
+          <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/><circle cx="5" cy="12" r="1.5"/></svg>
+          <span>Plus</span>
+        </button>`;
+      document.body.appendChild(nav);
+    }
+    nav.style.display = '';
+
+    // Compteur badge Commandes
+    const activeCnt = (typeof adminOrders !== 'undefined' ? adminOrders : []).filter(o => o.status !== 'DELIVERED' && o.status !== 'CANCELLED').length;
+    const dot = $('mbnOrdDot');
+    if (dot) { dot.textContent = activeCnt; dot.style.display = activeCnt > 0 ? 'inline-block' : 'none'; }
+  }
+
+  window.mgrMobileGo = function (tab) {
+    $('mgrMoreSheet')?.classList.remove('open');
+    switchAdminTab(tab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  window.openMgrMoreSheet = function () {
+    let ov = $('mgrMoreSheet');
+    if (!ov) {
+      ov = document.createElement('div');
+      ov.id = 'mgrMoreSheet';
+      ov.className = 'overlay';
+      ov.onclick = (e) => { if (e.target === ov) ov.classList.remove('open'); };
+      ov.innerHTML = `
+        <div class="modal" style="max-width:480px;">
+          <div class="modal-head"><h3>WS Manager — Menu</h3><button class="close-x" onclick="document.getElementById('mgrMoreSheet').classList.remove('open')">&times;</button></div>
+          <div class="mgr-more-grid">
+            <button type="button" class="mgr-more-tile" onclick="mgrMobileGo('analytics')"><strong>Finances &amp; Ticket Z</strong><span>CA, marge, TVA &amp; caisse</span></button>
+            <button type="button" class="mgr-more-tile" onclick="mgrMobileGo('menu')"><strong>Menu &amp; Studio IA</strong><span>Plats, vidéos &amp; bannière</span></button>
+            <button type="button" class="mgr-more-tile" onclick="mgrMobileGo('promos')"><strong>Marketing &amp; Promos</strong><span>Codes promo &amp; offres</span></button>
+            <button type="button" class="mgr-more-tile" onclick="mgrMobileGo('users')"><strong>Clients &amp; Équipe</strong><span>Comptes, fidélité &amp; accès</span></button>
+            <button type="button" class="mgr-more-tile" onclick="mgrMobileGo('polls')"><strong>Avis &amp; Sondages</strong><span>Retours privés clients</span></button>
+            <button type="button" class="mgr-more-tile" onclick="mgrMobileGo('settings')"><strong>Restaurant &amp; Banque</strong><span>SumUp, RIB, zones &amp; imprimante</span></button>
+            <button type="button" class="mgr-more-tile" onclick="mgrMobileGo('security')"><strong>Sécurité</strong><span>Anti-cheat &amp; IP</span></button>
+            <button type="button" class="mgr-more-tile" onclick="document.getElementById('mgrMoreSheet').classList.remove('open');openTicketZ('service')"><strong>Imprimer Ticket Z</strong><span>Bilan immédiat du service</span></button>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:14px;">
+            <button type="button" class="btn btn-soft btn-sm" style="flex:1;" onclick="document.getElementById('mgrMoreSheet').classList.remove('open');adminStartNewService()">Nouveau service</button>
+            <button type="button" class="btn btn-danger-soft btn-sm" onclick="document.getElementById('mgrMoreSheet').classList.remove('open');doLogout()">Déconnexion</button>
+          </div>
+        </div>`;
+      document.body.appendChild(ov);
+    }
+    ov.classList.add('open');
+  };
+
+  function syncMgrMobileActive(tabName) {
+    document.body.dataset.mgrTab = tabName || 'dashboard';
+    const primary = ['dashboard', 'orders', 'fleet', 'inventory'];
+    document.querySelectorAll('#mgrBottomNav .mbn-btn').forEach(b => b.classList.remove('active'));
+    const target = primary.includes(tabName) ? $('mbn-' + tabName) : $('mbn-more');
+    if (target) target.classList.add('active');
+  }
+
+  const origSwitch2 = window.switchAdminTab;
+  if (typeof origSwitch2 === 'function') {
+    window.switchAdminTab = function (name) {
+      const r = origSwitch2.apply(this, arguments);
+      syncMgrMobileActive(name);
+      return r;
+    };
+  }
+  const origSyncGate = window.syncAppGate;
+  if (typeof origSyncGate === 'function') {
+    window.syncAppGate = function () {
+      const r = origSyncGate.apply(this, arguments);
+      applyCustomAppLogos();
+      ensureManagerMobileNav();
+      return r;
+    };
+  }
+  const origRenderOrd2 = window.renderAdminOrders;
+  if (typeof origRenderOrd2 === 'function') {
+    window.renderAdminOrders = function () {
+      const r = origRenderOrd2.apply(this, arguments);
+      ensureManagerMobileNav();
+      return r;
+    };
+  }
+  document.addEventListener('DOMContentLoaded', applyCustomAppLogos);
+  applyCustomAppLogos();
+})();

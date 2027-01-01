@@ -1,14 +1,19 @@
 {
+  "id": "/manager",
   "name": "WS Manager — Gestion Restaurant",
   "short_name": "WS Manager",
-  "description": "Application dédiée aux restaurateurs : commandes, annulations, marketing, finances, flotte GPS et Studio IA.",
+  "description": "Application restaurateur : commandes, annulations, stocks & marges, marketing, finances et livreurs.",
   "start_url": "/manager",
   "scope": "/manager",
   "display": "standalone",
-  "background_color": "#0b0d10",
-  "theme_color": "#0b0d10",
+  "background_color": "#062E1C",
+  "theme_color": "#0B0D11",
+  "orientation": "any",
+  "lang": "fr",
   "icons": [
-    { "src": "/images/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
-    { "src": "/images/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+    { "src": "/images/logo-manager-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/images/logo-manager-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/images/logo-manager-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/images/logo-manager-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }
