@@ -32,7 +32,9 @@ try {
   if (saved) a11y = { ...a11y, ...saved };
 } catch {}
 
-let token = safeStorage.get('ws_auth_token') || '';
+const WS_APP_MODE = document.body?.dataset?.wsApp || 'client'; // 'client' | 'manager' | 'driver'
+const WS_TOKEN_KEY = 'ws_auth_token_' + WS_APP_MODE;
+let token = safeStorage.get(WS_TOKEN_KEY) || '';
 let user = null;
 let store = null;
 let menu = [];
@@ -649,6 +651,19 @@ async function bootstrap() {
   polls = data.polls;
   reviews = data.reviews || [];
   user = data.user;
+  // Isolation stricte des 3 applications : un compte admin/livreur ne peut jamais rester connecté sur WS Commande (/)
+  if (user) {
+    const isAdm = hasAdminAccess(user);
+    const isDrv = !isAdm && hasDriverAccess(user);
+    const mismatch = (WS_APP_MODE === 'client' && (isAdm || isDrv))
+      || (WS_APP_MODE === 'manager' && !isAdm)
+      || (WS_APP_MODE === 'driver' && !isDrv);
+    if (mismatch) {
+      user = null;
+      token = '';
+      safeStorage.remove(WS_TOKEN_KEY);
+    }
+  }
   myOrders = data.myOrders || [];
   loyalty = data.loyalty || null;
   if (data.v2Catalog) v2Catalog = data.v2Catalog;
@@ -668,9 +683,8 @@ function updateLoyaltyBadges() {
 }
 
 function getEffectiveWorkspace() {
-  // Séparation stricte des espaces : Admin = Original's Manager uniquement, Livreur = Original's Livreur uniquement
-  if (hasAdminAccess(user)) return 'admin';
-  if (hasDriverAccess(user)) return 'driver';
+  if (WS_APP_MODE === 'manager') return 'admin';
+  if (WS_APP_MODE === 'driver') return 'driver';
   return 'client';
 }
 
@@ -1495,10 +1509,14 @@ async function doLogin() {
   try {
     const res = await api('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ identifier: document.getElementById('lIdent').value, password: document.getElementById('lPass').value })
+      body: JSON.stringify({
+        identifier: document.getElementById('lIdent').value,
+        password: document.getElementById('lPass').value,
+        appContext: WS_APP_MODE
+      })
     });
     token = res.token;
-    safeStorage.set('ws_auth_token', token);
+    safeStorage.set(WS_TOKEN_KEY, token);
     user = res.user;
     activeWorkspace = 'auto';
     closeModal('authModal');
@@ -1525,7 +1543,7 @@ async function doRegister() {
       })
     });
     token = res.token;
-    safeStorage.set('ws_auth_token', token);
+    safeStorage.set(WS_TOKEN_KEY, token);
     user = res.user;
     activeWorkspace = 'auto';
     closeModal('authModal');
@@ -1564,7 +1582,7 @@ async function doLogout() {
   document.getElementById('newOrderAlert')?.classList.remove('show');
   document.getElementById('lateAlert')?.classList.remove('show');
   await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
-  token = ''; safeStorage.remove('ws_auth_token');
+  token = ''; safeStorage.remove(WS_TOKEN_KEY); safeStorage.remove('ws_auth_token');
   user = null; activeWorkspace = 'auto';
   if (roleSSE) { roleSSE.close(); roleSSE = null; }
   if (orderSSE) { orderSSE.close(); orderSSE = null; }

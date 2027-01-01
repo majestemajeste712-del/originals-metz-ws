@@ -586,10 +586,33 @@ app.post('/api/auth/register', security.rateLimit('register', 25, 10 * 60 * 1000
 
 app.post('/api/auth/login', security.rateLimit('login', 30, 5 * 60 * 1000), async (req, res) => {
   try {
+    const appContext = ['client', 'manager', 'driver'].includes(req.body?.appContext) ? req.body.appContext : 'client';
     const result = await db.loginAccount({
       identifier: req.body.identifier || req.body.phone || req.body.username,
       password: req.body.password
     });
+    const u = result.user;
+    const p = u?.permissions || {};
+    const isAdminAcct = u.role === 'admin' || p.canManageOrders || p.canManageMenu || p.canManageStore || p.canManageUsers;
+    const isDriverAcct = !isAdminAcct && (u.role === 'driver' || Boolean(p.canDeliver));
+
+    if (appContext === 'client') {
+      if (isAdminAcct) {
+        await db.logoutToken(result.token);
+        return res.status(403).json({ error: 'Connexion impossible ici : utilisez l’application dédiée WS Manager (/manager) pour ce compte administrateur.' });
+      }
+      if (isDriverAcct) {
+        await db.logoutToken(result.token);
+        return res.status(403).json({ error: 'Connexion impossible ici : utilisez l’application dédiée WS Driver (/driver) pour ce compte livreur.' });
+      }
+    } else if (appContext === 'manager' && !isAdminAcct) {
+      await db.logoutToken(result.token);
+      return res.status(403).json({ error: 'Accès réservé aux comptes administrateurs WS Manager.' });
+    } else if (appContext === 'driver' && !isDriverAcct) {
+      await db.logoutToken(result.token);
+      return res.status(403).json({ error: 'Accès réservé aux comptes livreurs WS Driver.' });
+    }
+
     res.json(result);
   } catch (err) {
     security.addStrike(security.getClientIp(req), 'Échec connexion (mot de passe incorrect)');

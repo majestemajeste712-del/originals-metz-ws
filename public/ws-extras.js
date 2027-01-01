@@ -366,7 +366,7 @@
     const gate = $('appGateScreen');
     if (!gate) return;
     const needManager = APP_MODE === 'manager' && !hasAdminAccess(user);
-    const needDriver = APP_MODE === 'driver' && !hasDriverAccess(user) && !hasAdminAccess(user);
+    const needDriver = APP_MODE === 'driver' && !(user && !hasAdminAccess(user) && hasDriverAccess(user));
     if (!needManager && !needDriver) {
       gate.style.display = 'none';
       return;
@@ -392,10 +392,10 @@
     try {
       const res = await api('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ identifier: $('gateIdent').value.trim(), password: $('gatePass').value })
+        body: JSON.stringify({ identifier: $('gateIdent').value.trim(), password: $('gatePass').value, appContext: APP_MODE })
       });
       token = res.token;
-      safeStorage.set('ws_auth_token', token);
+      safeStorage.set('ws_auth_token_' + APP_MODE, token);
       user = res.user;
       activeWorkspace = 'auto';
       $('gatePass').value = '';
